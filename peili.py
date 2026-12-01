@@ -32,7 +32,7 @@ TAVOITE = {STABIILI: 0.77, "BNBUSDT": 0.16, "SOLUSDT": 0.06, "BTCUSDT": 0.01}
 ALKUPAOMA = 10000.0
 ALKU = date(2026, 10, 15)          # sama aloituspaiva kuin flash- ja pro-salkuilla (vertailtavuus)
 POIKKEAMA = 0.05                   # tasapainotus, kun jokin osuus poikkeaa tavoitteesta yli 5 %-yks
-MAX_PUDOTUS = 0.15                 # suurimman pudotuksen raja huipusta: kaikki stablecoiniksi, lukko
+MAX_PUDOTUS = 0.20                 # suurimman pudotuksen raja huipusta: kaikki stablecoiniksi, lukko (Tony A1188)
 # Varakorko, jos korkolokia ei ole (esim. viikkoseurannan vientihakemisto): Binance Simple Earn USDC, perus-APR
 # (marketApr ilman porrastettua lisakorkoa) luettuna 1.12.2026. Konservatiivinen arvio.
 OLETUS_KORKO = {"paiva": "2026-12-01", "perus": 0.0248, "porrastus": [], "lahde": "oletus (Binance perus-APR 1.12.2026)"}
@@ -271,6 +271,26 @@ def vertaa(hinnat, alku, loppu, korot=None):
     return ulos
 
 
+def mittari(tulos):
+    """A1189: hoito (c) voittaa seka pidon (a) etta pidon + koron (b) kulujen jalkeen ja sen suurin pudotus < MAX_PUDOTUS.
+    Tuotot ovat valmiiksi kulujen ja koron jalkeen (simuloi). Palauttaa (taytetty, voittaa_a, voittaa_b, pudotus_ok)."""
+    c = tulos["c"]
+    voittaa_a = c["tuotto"] > tulos["a"]["tuotto"]
+    voittaa_b = c["tuotto"] > tulos["b"]["tuotto"]
+    pudotus_ok = c["pudotus"] < MAX_PUDOTUS
+    return voittaa_a and voittaa_b and pudotus_ok, voittaa_a, voittaa_b, pudotus_ok
+
+
+def mittaririvi(tulos, kylla="kylla"):
+    """Yksi rivi: taytetaanko A1189:n mittari. kylla-sana parametrina (Telegram ASCII, viikkoseuranta aakkosin)."""
+    ok, va, vb, po = mittari(tulos)
+
+    def sana(x):
+        return kylla if x else "ei"
+    return "mittari: voittaa Earn ja pidon %s (A1189: voittaa (a) %s, voittaa (b) %s, pudotus %.2f %% < %.0f %% %s)" % (
+        sana(ok), sana(va), sana(vb), tulos["c"]["pudotus"] * 100, MAX_PUDOTUS * 100, sana(po))
+
+
 def _pros(x, etumerkki=True):
     return ("%+.2f %%" if etumerkki else "%.2f %%") % (x * 100)
 
@@ -298,8 +318,8 @@ def raportti(tulos, alku, loppu):
     c = tulos["c"]
     tila = "PUDOTUSRAJA %s: kaikki USDC:ksi (lukko)" % c["jarru"] if c["jarru"] else \
         "viimeisin tasapainotus %s" % (c["tasapainotukset"][-1] if c["tasapainotukset"] else "ei viela (vain aloitusosto)")
-    rivit.append("Hoito vs pito: %+.2f %%-yks, vs pito+korko: %+.2f %%-yks; %s" % (
-        100 * (c["tuotto"] - tulos["a"]["tuotto"]), 100 * (c["tuotto"] - tulos["b"]["tuotto"]), tila))
+    rivit.append("Hoito vs pito: %+.2f %%-yks, vs pito+korko: %+.2f %%-yks; %s; %s" % (
+        100 * (c["tuotto"] - tulos["a"]["tuotto"]), 100 * (c["tuotto"] - tulos["b"]["tuotto"]), tila, mittaririvi(tulos)))
     rivit.append(korkorivi(tulos))
     return "\n".join(rivit)
 

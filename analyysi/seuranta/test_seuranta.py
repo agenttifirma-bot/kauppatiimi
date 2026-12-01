@@ -406,7 +406,8 @@ class Peiliosio(unittest.TestCase):
             rivit = s.peili_osio(d, peili.ALKU + timedelta(days=30))
         teksti = "\n".join(rivit)
         for osa in ("(a) pito", "(b) pito+korko", "(c) hoito", "Korko USDC: 3.00 %", "vienti",
-                    "tasapainotukset: 2026-10-18", "p\u00e4ivi\u00e4 10"):
+                    "tasapainotukset: 2026-10-18", "p\u00e4ivi\u00e4 10", "pudotusraja 20 %",
+                    "mittari: voittaa Earn ja pidon "):
             self.assertIn(osa, teksti)
 
     def test_osio_ei_kaada_raporttia_ilman_dataa(self):

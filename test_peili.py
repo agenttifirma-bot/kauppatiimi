@@ -133,7 +133,7 @@ class Hoito(unittest.TestCase):
 
     def test_pudotusraja_myy_kaiken_ja_lukitsee(self):
         kaikki = {"BNBUSDT": 0.2, "SOLUSDT": 0.2, "BTCUSDT": 0.2}
-        h = tasainen(30, muutos={2: kaikki, 3: kaikki, 4: kaikki})   # riskiosuus romahtaa: pudotus yli 15 %
+        h = tasainen(30, muutos={2: kaikki, 3: kaikki, 4: kaikki})   # riskiosuus romahtaa: pudotus yli 20 %
         r = peili.simuloi(h, A, L(29), True, True)
         self.assertIsNotNone(r["jarru"])
         self.assertAlmostEqual(r["osuudet"]["USDC"], 1.0)
@@ -142,11 +142,44 @@ class Hoito(unittest.TestCase):
         self.assertEqual([t for t in r["tasapainotukset"] if t > r["jarru"]], [])
         self.assertIsNone(peili.simuloi(h, A, L(29), False, True)["jarru"])   # pito ei reagoi
 
+    def test_pudotusraja_on_20_prosenttia_a1188(self):
+        self.assertEqual(peili.MAX_PUDOTUS, 0.20)
+        # riskiosuus 23 %: hinnat -70 % -> salkku noin -16 %, eli yli vanhan 15 %:n mutta alle 20 %:n rajan
+        h = tasainen(10, muutos={2: {"BNBUSDT": 0.3, "SOLUSDT": 0.3, "BTCUSDT": 0.3}})
+        r = peili.simuloi(h, A, L(9), True, False)
+        self.assertGreater(peili.pudotus(r["arvot"]), 0.15)
+        self.assertLess(peili.pudotus(r["arvot"]), 0.20)
+        self.assertIsNone(r["jarru"])
+
     def test_ei_vipua_eika_negatiivista_kassaa(self):
         h = tasainen(40, muutos={3: {"BNBUSDT": 3.0}, 10: {"SOLUSDT": 0.5}, 20: {"BTCUSDT": 2.0}})
         r = peili.simuloi(h, A, L(39), True, True)
         self.assertTrue(all(w >= -1e-12 for w in r["osuudet"].values()))
         self.assertAlmostEqual(sum(r["osuudet"].values()), 1.0)
+
+
+class Mittari(unittest.TestCase):
+    """A1189: hoito voittaa (a):n ja (b):n kulujen jalkeen ja pudotus < 20 %."""
+
+    @staticmethod
+    def _t(a, b, c, pud):
+        return {"a": {"tuotto": a}, "b": {"tuotto": b}, "c": {"tuotto": c, "pudotus": pud}}
+
+    def test_tapaukset(self):
+        self.assertEqual(peili.mittari(self._t(0.01, 0.02, 0.03, 0.10)), (True, True, True, True))
+        self.assertFalse(peili.mittari(self._t(0.01, 0.03, 0.02, 0.10))[0])   # haviaa Earnille
+        self.assertFalse(peili.mittari(self._t(0.04, 0.02, 0.03, 0.10))[0])   # haviaa pidolle
+        self.assertFalse(peili.mittari(self._t(0.01, 0.02, 0.02, 0.10))[0])   # tasapeli ei ole voitto
+        self.assertFalse(peili.mittari(self._t(0.01, 0.02, 0.03, 0.20))[0])   # pudotus raja-arvossa ei kelpaa
+        self.assertTrue(peili.mittari(self._t(0.01, 0.02, 0.03, 0.1999))[0])
+
+    def test_rivi(self):
+        rivi = peili.mittaririvi(self._t(-0.06, -0.056, -0.055, 0.067))
+        self.assertTrue(rivi.startswith("mittari: voittaa Earn ja pidon kylla"))
+        self.assertIn("< 20 %", rivi)
+        rivi.encode("ascii")
+        self.assertTrue(peili.mittaririvi(self._t(0.0, 0.01, 0.0, 0.0), "kyll\u00e4").startswith(
+            "mittari: voittaa Earn ja pidon ei (A1189: voittaa (a) ei, voittaa (b) ei, pudotus 0.00 % < 20 % kyll\u00e4)"))
 
 
 class Raportti(unittest.TestCase):
@@ -156,7 +189,8 @@ class Raportti(unittest.TestCase):
         teksti = peili.raportti(t, A, L(4))
         rivit = teksti.splitlines()
         self.assertLessEqual(len(rivit), 6)
-        for s in ("(a) pito", "(b) pito+korko", "(c) hoito", "Korko USDC", "kirjattu 2026-10-15", "suurin pudotus"):
+        for s in ("(a) pito", "(b) pito+korko", "(c) hoito", "Korko USDC", "kirjattu 2026-10-15", "suurin pudotus",
+                  "mittari: voittaa Earn ja pidon "):
             self.assertIn(s, teksti)
         teksti.encode("ascii")
         self.assertEqual(t["a"]["arvot"][0], t["c"]["arvot"][0])

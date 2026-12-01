@@ -382,6 +382,7 @@ def peili_osio(hakemisto, loppu):
         100 * (c["tuotto"] - t["a"]["tuotto"]), 100 * (c["tuotto"] - t["b"]["tuotto"]),
         ", ".join(c["tasapainotukset"]) or "ei (vain aloitusosto)", peili.MAX_PUDOTUS * 100,
         ("laukesi " + c["jarru"]) if c["jarru"] else "ei lauennut"))
+    rivit.append("  " + peili.mittaririvi(t, "kyll\u00e4"))
     rivit.append("  " + peili.korkorivi(t))
     return rivit
 
