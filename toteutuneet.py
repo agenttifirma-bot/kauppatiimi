@@ -4,6 +4,7 @@ Kaytto (vain luku, CSV veroilmoitusta varten): python3 -m toteutuneet SALKKU.db 
 import csv
 import sqlite3
 import sys
+import urllib.parse
 
 import kirjanpito
 
@@ -55,7 +56,7 @@ def main(argv, ulos=sys.stdout):
         print("kaytto: python3 -m toteutuneet SALKKU.db [VVVV]", file=sys.stderr)
         return 2
     try:
-        con = sqlite3.connect("file:%s?mode=ro" % argv[1], uri=True, timeout=10)
+        con = sqlite3.connect("file:%s?mode=ro" % urllib.parse.quote(argv[1]), uri=True, timeout=10)
         try:
             rivit = laske(con)
         finally:

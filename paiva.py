@@ -133,7 +133,7 @@ def _kirjaa_toteutuneet(sal):
     virheen tyypin nimen. Kaupat on jo tallennettu, joten kirjausvirhe ei kaada ajoa vaan nakyy raportissa."""
     try:
         return toteutuneet.kirjaa(sal)
-    except (ValueError, TypeError, sqlite3.Error) as e:
+    except Exception as e:   # mika tahansa kirjausvirhe: kaupat on jo tallennettu, raportti ei saa kadota
         return type(e).__name__
 
 

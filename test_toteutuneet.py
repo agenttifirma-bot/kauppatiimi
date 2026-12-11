@@ -80,6 +80,7 @@ class KirjausTesti(unittest.TestCase):
             con.close()
             ulos = io.StringIO()
             self.assertEqual(toteutuneet.main(["x", polku, "2026"], ulos), 0)
+            self.assertEqual(toteutuneet.main(["x", os.path.join(d, "ei?ole#.db")], io.StringIO()), 1)
             rivit = ulos.getvalue().strip().splitlines()
             self.assertEqual(rivit[0], ",".join(toteutuneet.SARAKKEET))
             self.assertEqual(len(rivit), 3)   # otsikko + 1 myynti 2026 + yhteensa
@@ -106,6 +107,22 @@ class PaivaajoTesti(unittest.TestCase):
         salkku._aseta(con, "aloituspaiva", edellinen)
 
     def test_main_kirjaa_myynnin_ja_raportoi(self):
+        tuloste, rivit, myynnit, kaupat = self._aja_main()
+        self.assertEqual(len(myynnit), 1)
+        self.assertEqual([(r[0], r[1]) for r in rivit], [(myynnit[0][0], "BTCUSDT")])
+        self.assertAlmostEqual(rivit[0][2], 2.0, places=9)
+        self.assertAlmostEqual(rivit[0][3], kirjanpito.fifo(kaupat)[0][5], places=9)
+        self.assertIn("Toteutuneet (FIFO) %s: %+.2f USDT, myynteja 1 (uusia kirjattu 1)" % (D.year, rivit[0][3]),
+                      tuloste)
+
+    def test_main_odottamaton_kirjausvirhe_ei_kaada(self):
+        with mock.patch.object(toteutuneet, "kirjaa", side_effect=ZeroDivisionError("x")):
+            tuloste, rivit, myynnit, _ = self._aja_main()
+        self.assertEqual(len(myynnit), 1)   # kauppa tallentui
+        self.assertEqual(rivit, None)       # taulua ei luotu
+        self.assertIn("Toteutuneet (FIFO): kirjaus epaonnistui (ZeroDivisionError)", tuloste)
+
+    def _aja_main(self):
         mk = luo_kanta(SYM, paivia=140, loppu_ms=D_MS + PV)
         vastaukset = [TYHJA, K_OK]
 
@@ -131,15 +148,13 @@ class PaivaajoTesti(unittest.TestCase):
                 self.assertEqual(paiva.main(), 0)
             con = sqlite3.connect(spolku)
             myynnit = con.execute("SELECT id FROM kaupat WHERE puoli='SELL'").fetchall()
-            rivit = con.execute("SELECT kauppa_id, symbol, maara, voitto FROM toteutuneet").fetchall()
+            try:
+                rivit = con.execute("SELECT kauppa_id, symbol, maara, voitto FROM toteutuneet").fetchall()
+            except sqlite3.OperationalError:
+                rivit = None
             kaupat = con.execute("SELECT paiva, symbol, puoli, maara, hinta, kulu FROM kaupat ORDER BY id").fetchall()
             con.close()
-        self.assertEqual(len(myynnit), 1)
-        self.assertEqual([(r[0], r[1]) for r in rivit], [(myynnit[0][0], "BTCUSDT")])
-        self.assertAlmostEqual(rivit[0][2], 2.0, places=9)
-        self.assertAlmostEqual(rivit[0][3], kirjanpito.fifo(kaupat)[0][5], places=9)
-        self.assertIn("Toteutuneet (FIFO) %s: %+.2f USDT, myynteja 1 (uusia kirjattu 1)" % (D.year, rivit[0][3]),
-                      tuloste.getvalue())
+        return tuloste.getvalue(), rivit, myynnit, kaupat
 
     def test_kirjausvirhe_ei_kaada_ajoa(self):
         mk = luo_kanta(SYM, paivia=140, loppu_ms=D_MS + PV)
