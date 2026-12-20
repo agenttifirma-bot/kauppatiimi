@@ -1,6 +1,10 @@
 """K11a: lataa paivadatan KAIKILLE USDT-pareille (myos kuolleille) erilliseen kantaan historia.db.
 Lahde: symbolit_historia.csv (K10). Kirjoittaa VAIN historia.db:hen: ei kosketa markkina.db:hen, salkkuihin eika kauppoihin.
-Idempotentti ja jatkettava (haku_loki). Ajo: python3 historia_lataus.py [--tyontekijoita 6] [--rajoita 10]"""
+Idempotentti ja jatkettava (haku_loki). Ajo: python3 historia_lataus.py [--tyontekijoita 6] [--rajoita 10]
+
+--eur (A1369 kohta 6): lataa samasta lahteesta (data.binance.vision, ei avaimia) vain EURUSDT-paivakynttilat
+OMAAN kantaan EUR_DB. Ei historia.db:hen: laaja.py lukee sielta kaikki symbolit universumiksi, ja kolikkohaku.py
+jattaa EUR-parit tarkoituksella pois (VAKAAT). Kurssia kayttaa salkkuraportti.py:n EUR-mittari."""
 import argparse
 import csv
 import fcntl
@@ -15,6 +19,8 @@ import db
 import lahde
 
 HISTORIA_DB = os.environ.get("KAUPPA_HISTORIA_DB", "/srv/kauppa/data/historia.db")
+EUR_DB = os.environ.get("KAUPPA_EUR_DB", "/srv/kauppa/data/eurkurssi.db")
+EUR_SYMBOLI = "EURUSDT"
 CSV_POLKU = os.environ.get("KAUPPA_SYMBOLIT_CSV", "/srv/kauppa/data/symbolit_historia.csv")
 ALKU_KK = config.ALKU          # (2021, 10): sama alku kuin markkina.db:ssa -> tulokset vertailukelpoisia
 PAUSSI = 0.05
@@ -70,6 +76,24 @@ def tyot(rivit, tanaan, rajoita=None):
                 sallitut.append(s)
         sallitut = set(sallitut[:rajoita])
         lista = [t for t in lista if t[0] in sallitut]
+    return lista
+
+
+def eur_tyot(tanaan):
+    """EURUSDT-tyolista: kuukausitiedostot ALKU_KK:sta toissa kuukauteen, edellinen ja kuluva kuu paivatiedostoina
+    eiliseen asti. Kuukausitiedosto ilmestyy vasta paivia kuun vaihteen jalkeen, ja puuttuva kuukausi kirjataan
+    pysyvasti (puuttuu); puuttuvaa paivatiedostoa ei kirjata, joten se yritetaan uudelleen seuraavalla ajolla."""
+    nyt = (tanaan.year, tanaan.month)
+    ed = _edellinen(*nyt)
+    lista = []
+    y, m = ALKU_KK
+    while (y, m) < ed:
+        lista.append((EUR_SYMBOLI, "spot_kk", "%d-%02d" % (y, m), lahde.url_spot_kk(EUR_SYMBOLI, y, m)))
+        y, m = _seuraava(y, m)
+    d = date(ed[0], ed[1], 1)
+    while d < tanaan:
+        lista.append((EUR_SYMBOLI, "spot_pv", d.isoformat(), lahde.url_spot_pv(EUR_SYMBOLI, d.year, d.month, d.day)))
+        d = date.fromordinal(d.toordinal() + 1)
     return lista
 
 
@@ -134,14 +158,20 @@ def yhteenveto(con):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="K11a: kaikkien USDT-parien paivadata historia.db:hen")
-    ap.add_argument("--db", default=HISTORIA_DB)
+    ap.add_argument("--db", default=None, help="oletus HISTORIA_DB, --eur: EUR_DB")
     ap.add_argument("--csv", default=CSV_POLKU)
     ap.add_argument("--tyontekijoita", type=int, default=6)
     ap.add_argument("--rajoita", type=int, default=0, help="vain n ensimmaista symbolia (testaus)")
     ap.add_argument("--ohita-testi", action="store_true")
+    ap.add_argument("--eur", action="store_true", help="vain EURUSDT omaan kantaan (oletus EUR_DB)")
     a = ap.parse_args(argv)
+    if a.db is None:
+        a.db = EUR_DB if a.eur else HISTORIA_DB
     if os.path.abspath(a.db) == os.path.abspath(config.DB_POLKU):
         loki("EI SALLITTU: kohde ei saa olla markkina.db")
+        return 3
+    if a.eur and os.path.abspath(a.db) == os.path.abspath(HISTORIA_DB):
+        loki("EI SALLITTU: EUR-kurssi ei saa menna historia.db:hen (laaja.py:n universumi)")
         return 3
     lukko = open(a.db + ".lock", "w")
     try:
@@ -149,8 +179,8 @@ def main(argv=None):
     except OSError:
         loki("toinen ajo kaynnissa, lopetetaan")
         return 3
-    rivit = lue_csv(a.csv)
     tanaan = datetime.now(timezone.utc).date()
+    rivit = None if a.eur else lue_csv(a.csv)
     con = db.avaa(a.db)
     try:
         if not a.ohita_testi:
@@ -158,7 +188,7 @@ def main(argv=None):
             if not lataa.yhteystesti(lahde.http_hae):
                 loki("YHTEYSTESTI EPAONNISTUI")
                 return 2
-        lista = tyot(rivit, tanaan, a.rajoita or None)
+        lista = eur_tyot(tanaan) if a.eur else tyot(rivit, tanaan, a.rajoita or None)
         tulos = aja(con, lista, lahde.http_hae, a.tyontekijoita)
     except lahde.Estetty as e:
         loki("ALUE ESTETTY (451), ei yriteta kiertaa:", e)
