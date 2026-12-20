@@ -5,7 +5,12 @@ tahansa salkku.py:n kannalle (flash, pro). Luvut ja tapahtumat, ei suosituksia.
 Kaytto (repon juuresta):
   python3 salkkuraportti.py --salkku-db /srv/kauppa/data/salkku_agentti_1000.db --nimi agentti_1000 [--viikko] [--ei-tg]
 Vertailu = sama alkupaoma passiivisena kuukausiostona (mittarit.passiiviset: 3 tasaeraa 30 pv valein, samat kulut).
-Kauppamaararaja luetaan rajat.MAX_KAUPPOJA_PAIVA:sta (ei muuteta taalla)."""
+Kauppamaararaja luetaan rajat.MAX_KAUPPOJA_PAIVA:sta (ei muuteta taalla).
+
+EUR-mittari (A1369 kohta 6, oletus pois): KAUPPA_EUR_MITTARI=1 lisaa salkun arvon ja tuoton euroina. Kurssi on
+EURUSDT-paivakynttila kannasta --eur-db (ladataan: python3 historia_lataus.py --eur). Paattymisarvo muunnetaan
+saman paivan sulkukurssilla, alkupaoma aloituspaivan avauskurssilla. Puuttuva kurssi -> "EUR-kurssi puuttuu", ei nollaa.
+Kun mittari on paalla, USDT-maaraiset luvut merkitaan USDT:ksi (oletuksena niissa on vanha euromerkki)."""
 import argparse
 import json
 import os
@@ -17,6 +22,7 @@ import mittarit
 import rajat
 
 RAJA_MERKKI = "kauppoja rajattu"   # salkku.py:n huomautus, kun kauppamaararaja leikkaa
+EUR_PUUTTUU = "EUR-kurssi puuttuu"
 MAX_LAUSE = 200
 
 
@@ -122,8 +128,40 @@ def lause(kaupat, huom, hylatty, kriitikko):
     return s if len(s) <= MAX_LAUSE else s[:MAX_LAUSE - 3] + "..."
 
 
-def luvut(sal, markkina, paiva=None):
-    """Raportin luvut paivalle paiva (ISO); oletus viimeisin ajettu paiva."""
+def _eur_kurssit(eurkanta, a0, loppu):
+    """EURUSDT {date: (open, close)}; kanta puuttuu tai taulua ei ole -> {} (raportti kertoo puutteen)."""
+    if eurkanta is None:
+        return {}
+    try:
+        return mittarit.eur_kurssit(eurkanta, a0, loppu)
+    except sqlite3.Error:
+        return {}
+
+
+def _eur_arvo(kurssit, paiva, arvo, avaus=False):
+    """(arvo euroina, kurssi) tai (None, None). avaus=True: paivan avauskurssi (alkupaoma), muuten sulkukurssi."""
+    r = kurssit.get(date.fromisoformat(paiva))
+    kurssi = None if r is None else r[0 if avaus else 1]
+    e = mittarit.usdt_eur(arvo, kurssi)
+    return (None, None) if e is None else (e, kurssi)
+
+
+def eur_tuotto(kurssit, alku, loppu):
+    """alku/loppu = (paiva_iso, usdt_arvo, avaus_bool). Palauttaa (tuotto, None) tai (None, puuttuvat paivat)."""
+    a, ka = _eur_arvo(kurssit, alku[0], alku[1], alku[2])
+    b, kb = _eur_arvo(kurssit, loppu[0], loppu[1], loppu[2])
+    puuttuu = sorted({p for p, e in ((alku[0], a), (loppu[0], b)) if e is None})
+    tuotto = None if puuttuu else mittarit.tuotto_eur(alku[1], ka, loppu[1], kb)
+    return (None, puuttuu) if tuotto is None else (tuotto, None)
+
+
+def _usdt_merkki(L):
+    return "USDT" if L.get("eur") is not None else "\u20ac"
+
+
+def luvut(sal, markkina, paiva=None, eurkanta=None, eur=None):
+    """Raportin luvut paivalle paiva (ISO); oletus viimeisin ajettu paiva.
+    eur=None -> mittarit.eur_paalla(). Pois: L["eur"] = None. Paalla: L["eur"] = EURUSDT-kurssit {date: (open, close)}."""
     alku = _tila(sal, "alkupaoma")
     aloitus = _tila(sal, "aloituspaiva")
     if alku is None:
@@ -142,6 +180,8 @@ def luvut(sal, markkina, paiva=None):
         dca = kuukausiosto(markkina, a0, date.fromisoformat(paiva), alku)
     except (sqlite3.Error, ValueError, TypeError):
         dca = None
+    if eur is None:
+        eur = mittarit.eur_paalla()
     return {
         "paiva": paiva, "aloitus": a0.isoformat(), "paivia": len(rivit), "alku": alku,
         "arvo": sarja[-1], "edellinen": sarja[-2],
@@ -150,36 +190,71 @@ def luvut(sal, markkina, paiva=None):
         "pudotus": suurin_pudotus(sarja), "dca": dca,
         "lause": lause([(k[0], k[1]) for k in kaupat], huom, hylatty, _kriitikko(sal, paiva)),
         "rajattu": any(RAJA_MERKKI in str(h) for h in huom),
+        "eur": _eur_kurssit(eurkanta, a0, date.fromisoformat(paiva)) if eur else None,
     }
 
 
+def eur_teksti(L):
+    """Paivaraportin EUR-osa: arvo ja tuotto alusta euroina (rinnalla USDT) tai selva puutemerkinta."""
+    k = L["eur"]
+    arvo_eur, kurssi = _eur_arvo(k, L["paiva"], L["arvo"])
+    tuotto, puuttuu = eur_tuotto(k, (L["aloitus"], L["alku"], True), (L["paiva"], L["arvo"], False))
+    if tuotto is None:
+        return "%s (%s)" % (EUR_PUUTTUU, ", ".join(puuttuu))
+    return "euroina %s \u20ac, alusta EUR %s %% / USDT %s %% (EURUSDT %s)" % (
+        fi(arvo_eur), fi_etumerkki(100 * tuotto), fi_etumerkki(100 * (L["arvo"] / L["alku"] - 1)), fi(kurssi, 4))
+
+
 def paivaraportti(nimi, L, raja=None):
-    """Enintaan 6 rivia. L = luvut()."""
+    """Enintaan 6 rivia. L = luvut(). EUR-mittari paalla: EUR-osa pudotusrivin peraan, USDT-luvut merkilla USDT."""
     raja = rajat.MAX_KAUPPOJA_PAIVA if raja is None else raja
     alku, arvo, ed = L["alku"], L["arvo"], L["edellinen"]
+    v = _usdt_merkki(L)
     rivit = [
         "%s %s (paperi, p\u00e4iv\u00e4 %d, kauppam\u00e4\u00e4r\u00e4raja %d/pv)" % (nimi, L["paiva"], L["paivia"], raja),
-        "Arvo %s \u20ac | p\u00e4iv\u00e4 %s \u20ac (%s %%) | alusta %s \u20ac (%s %%)" % (
-            fi(arvo), fi_etumerkki(arvo - ed), fi_etumerkki(100 * (arvo / ed - 1)),
-            fi_etumerkki(arvo - alku), fi_etumerkki(100 * (arvo / alku - 1))),
-        "Kauppoja %d (kulut %s \u20ac)%s | alusta %d kpl, kulut %s \u20ac" % (
-            L["kauppoja"], fi(L["kulut"]), ", raja tuli vastaan" if L["rajattu"] else "", L["kauppoja_yht"], fi(L["kulut_yht"])),
+        "Arvo %s %s | p\u00e4iv\u00e4 %s %s (%s %%) | alusta %s %s (%s %%)" % (
+            fi(arvo), v, fi_etumerkki(arvo - ed), v, fi_etumerkki(100 * (arvo / ed - 1)),
+            fi_etumerkki(arvo - alku), v, fi_etumerkki(100 * (arvo / alku - 1))),
+        "Kauppoja %d (kulut %s %s)%s | alusta %d kpl, kulut %s %s" % (
+            L["kauppoja"], fi(L["kulut"]), v, ", raja tuli vastaan" if L["rajattu"] else "", L["kauppoja_yht"],
+            fi(L["kulut_yht"]), v),
         "Suurin pudotus huipusta t\u00e4h\u00e4n menness\u00e4: %s %%" % fi(100 * L["pudotus"]),
     ]
+    if L.get("eur") is not None:
+        rivit[-1] += " | " + eur_teksti(L)
     if L["dca"] is None:
-        rivit.append("Vertailu, kuukausiosto %s \u20ac: ei saatavilla" % fi(alku, 0))
+        rivit.append("Vertailu, kuukausiosto %s %s: ei saatavilla" % (fi(alku, 0), v))
     else:
         d_arvo, d_tuotto = L["dca"]
-        rivit.append("Vertailu, kuukausiosto %s \u20ac samalta ajalta: %s \u20ac (%s %%), ero %s %%-yks." % (
-            fi(alku, 0), fi(d_arvo), fi_etumerkki(100 * d_tuotto), fi_etumerkki(100 * (arvo / alku - 1 - d_tuotto))))
+        rivit.append("Vertailu, kuukausiosto %s %s samalta ajalta: %s %s (%s %%), ero %s %%-yks." % (
+            fi(alku, 0), v, fi(d_arvo), v, fi_etumerkki(100 * d_tuotto), fi_etumerkki(100 * (arvo / alku - 1 - d_tuotto))))
     rivit.append(L["lause"])
     return "\n".join(rivit)
 
 
-def viikkoyhteenveto(sal, markkina, nimi, loppu=None, paivia=7):
-    """Viikon yhteenveto: kumpi voittaa (alusta), pahin paiva viikolla, kauppamaararajan osumat. Enintaan 4 rivia."""
+def tuottorivi(L, sarja, alku_vk):
+    """Viikko- ja kumulatiivinen tuotto seka USDT:na etta EUR:na. sarja = [(paiva tai None, arvo)], alkupaoma ensin.
+    Viikon lahtoarvo = viikkoa edeltavan paivan paatosarvo (sulkukurssi) tai alkupaoma (aloituspaivan avauskurssi)."""
+    ennen = [(p, v) for p, v in sarja[1:] if p < alku_vk]
+    lahto = (ennen[-1][0], ennen[-1][1], False) if ennen else (L["aloitus"], L["alku"], True)
+    loppu = (L["paiva"], L["arvo"], False)
+    usdt_vk, usdt_alusta = L["arvo"] / lahto[1] - 1, L["arvo"] / L["alku"] - 1
+    e_vk, p1 = eur_tuotto(L["eur"], lahto, loppu)
+    e_alusta, p2 = eur_tuotto(L["eur"], (L["aloitus"], L["alku"], True), loppu)
+    if e_vk is None or e_alusta is None:
+        puuttuu = sorted(set((p1 or []) + (p2 or [])))
+        return "Tuotto viikko: USDT %s %% | alusta: USDT %s %% | %s (%s)" % (
+            fi_etumerkki(100 * usdt_vk), fi_etumerkki(100 * usdt_alusta), EUR_PUUTTUU, ", ".join(puuttuu))
+    return "Tuotto viikko: USDT %s %%, EUR %s %% | alusta: USDT %s %%, EUR %s %%" % (
+        fi_etumerkki(100 * usdt_vk), fi_etumerkki(100 * e_vk), fi_etumerkki(100 * usdt_alusta), fi_etumerkki(100 * e_alusta))
+
+
+def viikkoyhteenveto(sal, markkina, nimi, loppu=None, paivia=7, eurkanta=None, eur=None):
+    """Viikon yhteenveto: kumpi voittaa (alusta), pahin paiva viikolla, kauppamaararajan osumat. Enintaan 4 rivia;
+    EUR-mittari paalla: viides rivi, jossa viikko- ja kumulatiivinen tuotto USDT:na ja EUR:na."""
     loppu = loppu or _tila(sal, "viimeisin_paiva")
-    L = luvut(sal, markkina, loppu)
+    L = luvut(sal, markkina, loppu, eurkanta, eur)
+    v = _usdt_merkki(L)
     alku_vk = (date.fromisoformat(loppu) - timedelta(days=paivia - 1)).isoformat()
     sarja = [(None, L["alku"])] + [(p, float(v)) for p, v in _arvot(sal, loppu)]
     pahin = None
@@ -203,9 +278,11 @@ def viikkoyhteenveto(sal, markkina, nimi, loppu=None, paivia=7):
     if pahin is None:
         rivit.append("Pahin p\u00e4iv\u00e4: ei p\u00e4ivi\u00e4 viikolla")
     else:
-        rivit.append("Pahin p\u00e4iv\u00e4: %s %s %% (%s \u20ac)" % (pahin[0], fi_etumerkki(100 * pahin[1]), fi_etumerkki(pahin[2])))
+        rivit.append("Pahin p\u00e4iv\u00e4: %s %s %% (%s %s)" % (pahin[0], fi_etumerkki(100 * pahin[1]), fi_etumerkki(pahin[2]), v))
     rivit.append("Kauppam\u00e4\u00e4r\u00e4raja (%d/pv) tuli vastaan: %d kertaa viikolla, %d alusta" % (
         rajat.MAX_KAUPPOJA_PAIVA, osumat_vk, osumat))
+    if L["eur"] is not None:
+        rivit.append(tuottorivi(L, sarja, alku_vk))
     return "\n".join(rivit)
 
 
@@ -217,6 +294,8 @@ def main(argv=None, laheta=None):
     ap.add_argument("--paiva", default=None, help="YYYY-MM-DD, oletus viimeisin ajettu paiva")
     ap.add_argument("--viikko", action="store_true", help="lisaa viikkoyhteenveto")
     ap.add_argument("--immutable", action="store_true", help="vain luku -kopio (esim. /var/lib/claude-jono/kauppa)")
+    ap.add_argument("--eur-db", default=None, help="EURUSDT-kurssikanta (oletus historia_lataus.EUR_DB); vain kun %s=1"
+                    % mittarit.EUR_YMPARISTO)
     ap.add_argument("--tg-env", default="/srv/kauppa/.env")
     ap.add_argument("--ei-tg", action="store_true")
     a = ap.parse_args(argv)
@@ -227,9 +306,19 @@ def main(argv=None, laheta=None):
     try:
         sal = avaa_ro(a.salkku_db, a.immutable)
         markkina = avaa_ro(a.markkina, a.immutable)
-        teksti = paivaraportti(nimi, luvut(sal, markkina, a.paiva))
+        eur = mittarit.eur_paalla()
+        eurkanta = None
+        if eur:
+            if a.eur_db is None:
+                import historia_lataus
+                a.eur_db = historia_lataus.EUR_DB
+            try:
+                eurkanta = avaa_ro(a.eur_db, a.immutable)
+            except (Raporttivirhe, sqlite3.Error):
+                eurkanta = None    # raportti kertoo: EUR-kurssi puuttuu
+        teksti = paivaraportti(nimi, luvut(sal, markkina, a.paiva, eurkanta, eur))
         if a.viikko:
-            teksti += "\n\n" + viikkoyhteenveto(sal, markkina, nimi, a.paiva)
+            teksti += "\n\n" + viikkoyhteenveto(sal, markkina, nimi, a.paiva, eurkanta=eurkanta, eur=eur)
     except (Raporttivirhe, sqlite3.Error, ValueError) as e:
         print("Salkkuraportti (%s): VIRHE %s" % (nimi, type(e).__name__))
         return 2
