@@ -80,7 +80,8 @@ def _kirjaa_kriitikko(sal, paiva, painot, kritiikki):
 
 
 def aja_paiva(paiva, malli, markkina, sal, env, hae_llm=None, malli_avain=None):
-    """Ajaa yhden simulaatiopaivan. Palauttaa raporttidictin. Fail closed: virhe = ei kauppoja, tila sailyy."""
+    """Ajaa yhden simulaatiopaivan. Palauttaa raporttidictin. Fail closed: virhe = ei kauppoja, tila sailyy.
+    Poikkeus: KAUPPA_SAANTO_POHJA=1, jolloin LLM-virheen sattuessa trendisaanto kay silti kauppaa (saantopohja.py)."""
     tulos = {"paiva": paiva.isoformat(), "malli": malli, "analyytikko": None, "kriitikko": None, "virhe": None, "syy": None}
     btc_edell = markkina.execute("SELECT 1 FROM hinnat WHERE symbol='BTCUSDT' AND ts=?", (_ms(paiva) - PV,)).fetchone()
     if not btc_edell:
@@ -125,7 +126,10 @@ def aja_paiva(paiva, malli, markkina, sal, env, hae_llm=None, malli_avain=None):
             tulos["syy"] = LLM_SYYT.get(type(e).__name__)
             ehdotus = None
     if saantopohja.kaytossa() and sallitut:   # saanto voittaa, ellei poikkeama tayta ehtoja; jokainen poikkeama kirjataan
-        ehdotus, tieto = saantopohja.paata(saanto, ehdotus, tulos["analyytikko"], teksti, saantopohja.luottamusraja())
+        a = tulos["analyytikko"]
+        raaka = a.get("paino") if (a and tulos["kriitikko"] and not tulos["virhe"]) else None   # analyytikko ennen kriitikkoa
+        ehdotus, tieto = saantopohja.paata(saanto, raaka, a, teksti, saantopohja.luottamusraja())
+        ehdotus = saantopohja.lopullinen(ehdotus, tulos["kriitikko"])   # kriitikko voi vain pienentaa tai estaa
         tieto["kirjattu"] = saantopohja.kirjaa(sal, paiva, tieto, tulos["analyytikko"])
         tulos["saantopohja"] = tieto
     if konsensus.kaytossa():   # oletus pois (KAUPPA_KONSENSUS=1): kauppa vain jos toinen malli on samaa mieltä
@@ -186,8 +190,9 @@ def halyta_llm(sal, malli, tulos, env_tg, tanaan, laheta=None):
     try:
         if salkku._hae(sal, HALYTYS_AVAIN) == tanaan.isoformat():
             return False
-        msg = ("Kauppatiimi HALYTYS (%s): %s paivalla %s, ei kauppoja (%s). "
-               "Tarkista LLM-yhteys; seuraava halytys aikaisintaan huomenna." % (malli, tulos["syy"], tulos["paiva"], tulos["virhe"]))
+        seuraus = "trendisaanto ilman mallia" if tulos.get("saantopohja") else "ei kauppoja"
+        msg = ("Kauppatiimi HALYTYS (%s): %s paivalla %s, %s (%s). "
+               "Tarkista LLM-yhteys; seuraava halytys aikaisintaan huomenna." % (malli, tulos["syy"], tulos["paiva"], seuraus, tulos["virhe"]))
         print(msg)
         if not (laheta or notify.laheta)(msg, env_tg):
             return False
@@ -203,7 +208,7 @@ def raportti(tulos, sal, markkina):
     rivit = ["Kauppatiimi (%s) %s" % (tulos["malli"], tulos["paiva"])]
     a, k = tulos["analyytikko"], tulos["kriitikko"]
     if tulos["virhe"]:
-        rivit.append("VIRHE: %s -> ei kauppoja" % tulos["virhe"])
+        rivit.append("VIRHE: %s -> %s" % (tulos["virhe"], "trendisaanto ilman mallia" if tulos.get("saantopohja") else "ei kauppoja"))
     elif a and a.get("en_tieda"):
         rivit.append("Analyytikko: en tieda (%s)" % a.get("syy", ""))
     elif a:

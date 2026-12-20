@@ -132,8 +132,7 @@ class PaivaajoTesti(unittest.TestCase):
 
     def test_1_ilman_poikkeamaa_ehdotus_on_saanto(self):
         for vastaukset in (['{"en_tieda": true, "syy": "epaselva"}'],
-                           [analyysi(self.saanto, poikkeama=None), HYVAKSY],
-                           ['{"paino": {"BTCUSDT": 0.10}, "perustelu": "x", "luottamus": "korkea"}', '{"paatos": "hylkaa", "ongelmat": []}']):
+                           [analyysi(self.saanto, poikkeama=None), HYVAKSY]):
             self.sal = salkku.avaa(":memory:")
             t, hae = self.aja(vastaukset, {"KAUPPA_SAANTO_POHJA": "1"})
             self.assertEqual(ehdotus_kannasta(self.sal, D), self.saanto, vastaukset)
@@ -147,6 +146,27 @@ class PaivaajoTesti(unittest.TestCase):
         t, _ = self.aja([llm.LLMVirhe("URLError")], {"KAUPPA_SAANTO_POHJA": "1"})
         self.assertEqual(ehdotus_kannasta(self.sal, D), self.saanto)
         self.assertEqual(t["syy"], "LLM-virhe")   # halytys toimii kuten ennen
+        r = paiva.raportti(t, self.sal, self.mk)
+        self.assertIn("VIRHE: LLMVirhe: URLError -> trendisaanto ilman mallia", r)
+        self.assertNotIn("ei kauppoja", r)
+        viestit = []
+        self.assertTrue(paiva.halyta_llm(self.sal, "m", t, {}, D, lambda m, e: viestit.append(m) or True))
+        self.assertIn("trendisaanto ilman mallia", viestit[0])
+        self.assertNotIn("ei kauppoja", viestit[0])
+
+    def test_1c_kriitikko_jarruttaa_saantoa(self):
+        t, _ = self.aja([analyysi(self.saanto, poikkeama=None), '{"paatos": "hylkaa", "ongelmat": []}'], {"KAUPPA_SAANTO_POHJA": "1"})
+        self.assertIsNone(ehdotus_kannasta(self.sal, D))   # hylkaa -> ei kauppoja
+        self.assertEqual(t["sim"]["kaupat"], [])
+        self.assertFalse(t["saantopohja"]["poikkeama"])   # analyytikko oli samaa mielta -> ei vaaraa poikkeamaa
+        self.sal = salkku.avaa(":memory:")
+        t, _ = self.aja([analyysi(self.saanto, poikkeama=None), '{"paatos": "pienenna", "kerroin": 0.5, "ongelmat": []}'],
+                        {"KAUPPA_SAANTO_POHJA": "1"})
+        e = ehdotus_kannasta(self.sal, D)
+        self.assertEqual(set(e), set(self.saanto))
+        for s in e:
+            self.assertAlmostEqual(e[s], self.saanto[s] * 0.5)
+        self.assertIsNone(poikkeamat(self.sal))
 
     def test_2_poikkeama_hyvaksytaan_vain_perusteltuna(self):
         malli = {"BTCUSDT": 0.03}
@@ -186,10 +206,12 @@ class PaivaajoTesti(unittest.TestCase):
         self.assertIsNone(poikkeamat(self.sal))
         self.assertNotIn("Saantopohja", paiva.raportti(t, self.sal, self.mk))
 
-    def test_muu_kuin_maanantai_hinta_puuttuu_ei_ehdotusta(self):
-        self.aja([analyysi(self.saanto, poikkeama=None), HYVAKSY], {"KAUPPA_SAANTO_POHJA": "1"})
-        # tiistain avaushintaa ei ole tassa kannassa -> None (salkku: ei kauppoja). Pito-polku: MainTesti.
-        self.assertIsNone(sp.saannon_ehdotus(self.mk, self.sal, D + timedelta(days=1), set(SYM)))
+    def test_muu_kuin_maanantai_kayttaa_maanantain_saantoa(self):
+        tyhja = salkku.avaa(":memory:")   # ei riipu salkun tilasta (aiempi poikkeama ei jaa "saannoksi")
+        for k in range(0, 7):
+            self.assertEqual(sp.saannon_ehdotus(self.mk, tyhja, D + timedelta(days=k), set(SYM)), self.saanto, k)
+        yksi = sorted(self.saanto)[0]
+        self.assertEqual(sp.saannon_ehdotus(self.mk, tyhja, D + timedelta(days=2), {yksi}), {yksi: self.saanto[yksi]})   # universumista pudonnut pois
 
 
 class TulosTesti(unittest.TestCase):
@@ -214,6 +236,12 @@ class TulosTesti(unittest.TestCase):
         y = sp.yhteenveto(list(r.values()))
         self.assertEqual((y["hyvaksytyt"]["n"], y["hyvaksytyt"]["valmiit"], y["hyvaksytyt"]["osumat"]), (1, 1, 0))
         self.assertEqual((y["hylatyt"]["n"], y["hylatyt"]["valmiit"]), (1, 0))
+
+    def test_uusinta_korvaa_paivan_rivit(self):
+        kaksi = {"poikkeama": True, "hyvaksytty": False, "syy": "x", "erot": {"BTCUSDT": (0.1, 0.0), "ETHUSDT": (0.1, 0.0)}}
+        sp.kirjaa(self.sal, self.p, kaksi, {})
+        sp.kirjaa(self.sal, self.p, {"poikkeama": True, "hyvaksytty": False, "syy": "x", "erot": {"ETHUSDT": (0.1, 0.0)}}, {})
+        self.assertEqual(self.sal.execute("SELECT symbol FROM saanto_poikkeamat WHERE paiva=?", (self.p.isoformat(),)).fetchall(), [("ETHUSDT",)])
 
     def test_kirjaus_ei_kaada(self):
         self.assertEqual(sp.kirjaa(self.sal, self.p, {"poikkeama": False}, None), 0)
@@ -265,14 +293,14 @@ class MainTesti(unittest.TestCase):
         sal = salkku.avaa(self.sal_polku)
         self.assertEqual(ehdotus_kannasta(sal, D), {"BTCUSDT": 0.03})
         rivit = sal.execute("SELECT paiva, hyvaksytty FROM saanto_poikkeamat ORDER BY paiva, symbol").fetchall()
-        self.assertEqual({p for p, h in rivit if h}, {D.isoformat()})
-        self.assertEqual(len({p for p, h in rivit if not h}), 2)
-        for k in range(1, 3):   # tiistaista eteenpain saanto pitaa nykyiset painot -> ehdotus = nykypainot, ei kauppoja
+        n_hyv = len(sp.erot(self.saanto, {"BTCUSDT": 0.03}))
+        n_hyl = len(sp.erot(self.saanto, {"BTCUSDT": 0.10}))
+        self.assertEqual([p for p, h in rivit if h], [D.isoformat()] * n_hyv)
+        self.assertEqual(len([p for p, h in rivit if not h]), 2 * n_hyl)
+        for k in range(1, 3):   # tiistaista eteenpain: perustelematon poikkeama hylataan -> maanantain saanto palaa voimaan
             p = D + timedelta(days=k)
-            e = ehdotus_kannasta(sal, p)
-            self.assertEqual(set(e), {"BTCUSDT"})
-            self.assertAlmostEqual(e["BTCUSDT"], 0.03, delta=0.005)
-            self.assertEqual(sal.execute("SELECT COUNT(*) FROM kaupat WHERE paiva=?", (p.isoformat(),)).fetchone()[0], 0)
+            self.assertEqual(ehdotus_kannasta(sal, p), self.saanto)
+        self.assertGreater(sal.execute("SELECT COUNT(*) FROM kaupat WHERE paiva=?", ((D + timedelta(days=1)).isoformat(),)).fetchone()[0], 0)
         sal.close()
         tulos = []
         with mock.patch("builtins.print", side_effect=lambda *a: tulos.append(" ".join(map(str, a)))):
@@ -280,10 +308,12 @@ class MainTesti(unittest.TestCase):
                                       "--paiva", (D + timedelta(days=2)).isoformat()])
         self.assertEqual(rc, 0, tulos)
         teksti = "\n".join(tulos)
-        self.assertRegex(teksti, r"Hyvaksytyt \(toteutuivat\): (\d) kolikkorivia 1 paivalta, valmiita \1,")   # D..D+2 taynna
-        self.assertRegex(teksti, r"Hylatyt \(mita olisi kaynyt\): \d kolikkorivia 2 paivalta, valmiita 0,")   # ikkuna kesken
+        self.assertIn("Hyvaksytyt (toteutuivat): %d kolikkorivia 1 paivalta, valmiita %d," % (n_hyv, n_hyv), teksti)   # D..D+2 taynna
+        self.assertIn("Hylatyt (mita olisi kaynyt): %d kolikkorivia 2 paivalta, valmiita 0," % (2 * n_hyl), teksti)   # ikkuna kesken
         with mock.patch("builtins.print", side_effect=lambda *a: tulos.append(" ".join(map(str, a)))):
+            tulos.clear()
             self.assertEqual(sp.main(["--salkku-db", self.sal_polku, "--markkina", self.mk_polku]), 0)
+        self.assertTrue(tulos[0].startswith("Saantopohjan poikkeamat (3 pv"), tulos)
 
 
 if __name__ == "__main__":

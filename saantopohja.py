@@ -3,12 +3,14 @@
 OLETUS POIS: toimii vain, jos KAUPPA_SAANTO_POHJA=1. Pois paalta paivaajo toimii kuten ennen (mallin ehdotus).
 Paalla:
   1. Pohja on trendisaanto (saantosalkku.trendi_painot: kolikko mukaan, jos eilinen sulku > 100 pv keskiarvo,
-     tasapainot, yhteensa 0,8, yksittainen enintaan rajat.MAX_POSITIO). Painot lasketaan uudelleen maanantaisin,
-     muina paivina saanto pitaa nykyiset painot (sama viikkotahti kuin backtestin trendi(reb=7)).
-  2. Mallille kerrotaan saannon ehdotus. Jos mallin ehdotus (kriitikon jalkeen) poikkeaa saannosta, poikkeama
+     tasapainot, yhteensa 0,8, yksittainen enintaan rajat.MAX_POSITIO). Tavoitepainot lasketaan maanantain datasta ja
+     pysyvat samoina koko viikon (backtestin trendi(reb=7) laskee 7 pv valein aloituspaivasta, ei maanantaista).
+  2. Mallille kerrotaan saannon ehdotus. Jos analyytikon ehdotus poikkeaa saannosta, poikkeama
      hyvaksytaan vain, jos KAIKKI ehdot tayttyvat: vastauksessa on poikkeama_perustelu (vahintaan MIN_PERUSTELU
      merkkia), luottamus >= raja (oletus korkea, KAUPPA_SAANTO_LUOTTAMUS=keskitaso loysentaa) ja perustelussa ei ole
      taulukosta puuttuvia lukuja tai symboleja (tarkistus.tarkista_perustelu). Muuten saanto voittaa.
+     Kriitikko sailyttaa jarruvallan: sen pienennys tai hylkays koskee voittajaa (saantoa tai poikkeamaa).
+     Huom: tarkista_perustelu ohittaa kokonaisluvut 0-100 ilman %-merkkia, joten lukutarkistus on osittainen.
   3. Jokainen poikkeama (hyvaksytty tai hylatty) kirjataan salkkukannan tauluun saanto_poikkeamat: paiva, kolikko,
      saannon ja mallin paino, perustelu, luottamus, hyvaksytty, syy. Kirjaus ei koskaan kaada ajoa.
   4. tulokset()/raportti() laskevat jalkikateen poikkeaman 3 paivan vaikutuksen (vain luku).
@@ -70,14 +72,12 @@ class MarkkinaSulut:
 
 
 def saannon_ehdotus(markkina, sal, paiva, sallitut):
-    """Saannon tavoitepainot paivalle D. Maanantaina uudet painot, muuten nykyiset painot (universumista pudonnut myydaan).
-    Hinta puuttuu nykypainoista -> None (salkku: ei kauppoja)."""
-    if paiva.weekday() == TASAPAINOTUSPAIVA:
-        return saantosalkku.trendi_painot(MarkkinaSulut(markkina), _ms(paiva), set(sallitut), IKKUNA, OSUUS)
-    nyky = konsensus.nykypainot(sal, markkina, paiva)
-    if nyky is None:
-        return None
-    return {s: w for s, w in nyky.items() if s in sallitut}
+    """Saannon tavoitepainot paivalle D: viimeisimman maanantain (D mukaan lukien) trendisaanto, vain paivan universumin kolikot.
+    Kiinteat tavoitepainot koko viikon (kuten backtestin trendi(reb=7)): simulaattori tasapainottaa ajautuman, ja
+    hyvaksytty poikkeama on voimassa vain sen paivan. sal-parametri sailyy rajapinnassa, saanto ei riipu salkun tilasta."""
+    maanantai = paiva - timedelta(days=(paiva.weekday() - TASAPAINOTUSPAIVA) % 7)
+    w = saantosalkku.trendi_painot(MarkkinaSulut(markkina), _ms(maanantai), set(sallitut), IKKUNA, OSUUS)
+    return {s: x for s, x in w.items() if s in sallitut}
 
 
 def ohje(saanto):
@@ -102,7 +102,7 @@ def erot(saanto, malli, tol=TOLERANSSI):
 
 def paata(saanto, malli, analyytikko, taulukko_teksti, raja=OLETUSRAJA):
     """Palauttaa (lopullinen ehdotus, tieto). tieto = {'poikkeama': bool, 'hyvaksytty': bool, 'syy': str, 'erot': {...}}.
-    malli = mallin ehdotus kriitikon jalkeen (None: virhe, en tieda tai kriitikko hylkasi -> ei poikkeamaa, saanto)."""
+    malli = analyytikon ehdotus ennen kriitikkoa (None: virhe tai en tieda -> ei poikkeamaa, saanto)."""
     if malli is None:
         return saanto, {"poikkeama": False, "hyvaksytty": False, "syy": "ei mallin ehdotusta", "erot": {}}
     e = erot(saanto, malli)
@@ -128,6 +128,16 @@ TAULU = ("CREATE TABLE IF NOT EXISTS saanto_poikkeamat (paiva TEXT NOT NULL, sym
          "malli REAL NOT NULL, hyvaksytty INTEGER NOT NULL, syy TEXT, perustelu TEXT, luottamus TEXT, PRIMARY KEY (paiva, symbol))")
 
 
+def lopullinen(ehdotus, kritiikki):
+    """Kriitikon paatos voittajaan (saanto tai hyvaksytty poikkeama). Ei kriitikkoa -> ennallaan; hylkaa -> None (ei kauppoja)."""
+    if ehdotus is None or not kritiikki:
+        return ehdotus
+    if kritiikki["paatos"] == "hylkaa":
+        return None
+    k = kritiikki["kerroin"] if kritiikki["paatos"] == "pienenna" else 1.0
+    return {s: w * k for s, w in ehdotus.items()}
+
+
 def kirjaa(sal, paiva, tieto, analyytikko):
     """Kirjaa poikkeaman jokaisen kolikon omana rivinaan. Palauttaa rivien maaran tai virheen tyypin nimen (ei koskaan nosta)."""
     if not tieto.get("poikkeama"):
@@ -135,6 +145,7 @@ def kirjaa(sal, paiva, tieto, analyytikko):
     a = analyytikko or {}
     try:
         sal.execute(TAULU)
+        sal.execute("DELETE FROM saanto_poikkeamat WHERE paiva=?", (paiva.isoformat(),))   # uusinta-ajo korvaa paivan rivit
         for s, (ws, wm) in tieto["erot"].items():
             sal.execute("INSERT OR REPLACE INTO saanto_poikkeamat VALUES (?,?,?,?,?,?,?,?)",
                         (paiva.isoformat(), s, ws, wm, 1 if tieto["hyvaksytty"] else 0, tieto["syy"],
