@@ -19,6 +19,7 @@ import tasapainotus
 import notify
 import raportti as verorap
 import rajat
+import saantopohja
 import salkku
 import silmukka
 import taulukko
@@ -93,12 +94,15 @@ def aja_paiva(paiva, malli, markkina, sal, env, hae_llm=None, malli_avain=None):
     if not tulos["virhe"]:
         if _kutsut_tanaan(sal, paiva) + 2 > rajat.MAX_LLM_KUTSUJA_PAIVA:
             tulos["virhe"] = "paivan LLM-kutsukatto"
+    saanto = None
+    if saantopohja.kaytossa() and sallitut:   # oletus pois (KAUPPA_SAANTO_POHJA=1): trendisaanto pohjana, malli vain poikkeamiin
+        saanto = saantopohja.saannon_ehdotus(markkina, sal, paiva, sallitut)
     if not tulos["virhe"]:
         rooli = "analyytikko"
         try:
             a, kaytto = agentit.kysy_analyytikko(teksti, omistukset, malli, env, hae_llm,
                                                  silmukka.havainnot_analyytikolle(malli_avain, paiva),   # oletuksena "" (silmukka pois / ei pro)
-                                                 silmukka.analyytikko_ohje(malli_avain))
+                                                 silmukka.analyytikko_ohje(malli_avain) + (saantopohja.ohje(saanto) if saantopohja.kaytossa() else ""))
             if silmukka.kaytossa() and malli_avain == silmukka.PRO_AVAIN and "datapyynto" in a:
                 try:
                     silmukka.kirjaa_pyynto(silmukka.PYYNTO_POLKU, a["datapyynto"], paiva)
@@ -120,6 +124,10 @@ def aja_paiva(paiva, malli, markkina, sal, env, hae_llm=None, malli_avain=None):
             tulos["virhe"] = "%s: %s" % (type(e).__name__, e)
             tulos["syy"] = LLM_SYYT.get(type(e).__name__)
             ehdotus = None
+    if saantopohja.kaytossa() and sallitut:   # saanto voittaa, ellei poikkeama tayta ehtoja; jokainen poikkeama kirjataan
+        ehdotus, tieto = saantopohja.paata(saanto, ehdotus, tulos["analyytikko"], teksti, saantopohja.luottamusraja())
+        tieto["kirjattu"] = saantopohja.kirjaa(sal, paiva, tieto, tulos["analyytikko"])
+        tulos["saantopohja"] = tieto
     if konsensus.kaytossa():   # oletus pois (KAUPPA_KONSENSUS=1): kauppa vain jos toinen malli on samaa mieltä
         toinen = {"flash": "pro", "pro": "flash"}.get(malli_avain)
         ehdotus = konsensus.suodata(sal, markkina, paiva, ehdotus, konsensus.lue_ehdotus(rajat.SALKUT.get(toinen), paiva), sallitut, True)
@@ -206,6 +214,13 @@ def raportti(tulos, sal, markkina):
         rivit.append("Kaupat: " + ", ".join("%s %s %.1f" % (x[2], x[1].replace("USDT", ""), x[3] * x[4]) for x in sim["kaupat"]))
     else:
         rivit.append("Ei kauppoja.")
+    sp = tulos.get("saantopohja")
+    if sp:
+        if sp["poikkeama"]:
+            rivit.append("Saantopohja: poikkeama %s (%s), kolikot %s" % ("HYVAKSYTTY" if sp["hyvaksytty"] else "hylatty", sp["syy"],
+                                                                         ", ".join(s.replace("USDT", "") for s in sp["erot"])))
+        else:
+            rivit.append("Saantopohja: trendisaanto (%s)" % sp["syy"])
     for h in sim["huomautukset"][:4]:
         rivit.append("Huom: " + h)
     alku = salkku._hae(sal, "alkupaoma")

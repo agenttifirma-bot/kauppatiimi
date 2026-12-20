@@ -217,6 +217,7 @@ def main(argv=None, laheta=None):
     ap.add_argument("--paiva", default=None, help="YYYY-MM-DD, oletus viimeisin ajettu paiva")
     ap.add_argument("--viikko", action="store_true", help="lisaa viikkoyhteenveto")
     ap.add_argument("--immutable", action="store_true", help="vain luku -kopio (esim. /var/lib/claude-jono/kauppa)")
+    ap.add_argument("--poikkeamat", action="store_true", help="lisaa saantopohjan poikkeamien 3 pv tulos (saantopohja.py)")
     ap.add_argument("--tg-env", default="/srv/kauppa/.env")
     ap.add_argument("--ei-tg", action="store_true")
     a = ap.parse_args(argv)
@@ -230,6 +231,9 @@ def main(argv=None, laheta=None):
         teksti = paivaraportti(nimi, luvut(sal, markkina, a.paiva))
         if a.viikko:
             teksti += "\n\n" + viikkoyhteenveto(sal, markkina, nimi, a.paiva)
+        if a.poikkeamat:
+            import saantopohja
+            teksti += "\n\n" + saantopohja.raportti(sal, markkina)
     except (Raporttivirhe, sqlite3.Error, ValueError) as e:
         print("Salkkuraportti (%s): VIRHE %s" % (nimi, type(e).__name__))
         return 2

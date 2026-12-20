@@ -62,6 +62,8 @@ def jasenna_analyytikko(teksti):
     ulos = {"paino": painot,
             "perustelu": str(o.get("perustelu", ""))[:500],
             "luottamus": o.get("luottamus") if o.get("luottamus") in ("matala", "keskitaso", "korkea") else "matala"}
+    if isinstance(o.get("poikkeama_perustelu"), str):
+        ulos["poikkeama_perustelu"] = o["poikkeama_perustelu"][:300]   # vain saantopohja.py kayttaa (KAUPPA_SAANTO_POHJA)
     if "datapyynto" in o:
         ulos["datapyynto"] = o["datapyynto"]   # raaka; silmukka.tee_pyynto validoi (huono pyynto ei kaada ajoa)
     return ulos

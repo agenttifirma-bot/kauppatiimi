@@ -49,15 +49,21 @@ def _ms(p):
     return bt._ms(p)
 
 
+def trendi_painot(data, d_ms, sallitut, ikkuna=100, osuus=0.8):
+    """Trendisaannon tavoitepainot yhdelle paivalle. data: olio, jolla sulut(symbol, d_ms, n) palauttaa vain ts < d_ms.
+    Yhteinen backtestille (trendi) ja paivaajon saantopohjalle (saantopohja.py), jotta saanto on molemmissa sama."""
+    valitut = []
+    for s in sorted(sallitut):
+        c = data.sulut(s, d_ms, ikkuna)
+        if c and c[-1] > sum(c) / len(c):
+            valitut.append(s)
+    return _painot(valitut, osuus)
+
+
 def trendi(ikkuna=100, osuus=0.8, reb=7):
     """Tasapainoin ne universumin kolikot, joiden edellisen paivan sulku on yli viime `ikkuna` sulun keskiarvon."""
     def f(data, d_ms, sallitut, osuus):
-        valitut = []
-        for s in sorted(sallitut):
-            c = data.sulut(s, d_ms, ikkuna)
-            if c and c[-1] > sum(c) / len(c):
-                valitut.append(s)
-        return _painot(valitut, osuus)
+        return trendi_painot(data, d_ms, sallitut, ikkuna, osuus)
     return _tehdas(f, osuus, reb)
 
 
