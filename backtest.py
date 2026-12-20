@@ -203,7 +203,8 @@ class _Nakyma:
         return self._d.sulut(symbol, d_ms, n)
 
 
-def _aja(tehdas, data, alku, loppu, _lupa=None, kynnys_pp=None, paivat_ulos=None):
+def _aja(tehdas, data, alku, loppu, _lupa=None, kynnys_pp=None, paivat_ulos=None, hyoty_kerroin=None, viikkokatto=None,
+         syyt_ulos=None):
     """Sisainen ajo. Kieltaytyy lukitusta jaksosta ellei kutsuja ole holdout_arvioi. Palauttaa (arvot_alkupaoma_mukana, kauppoja)."""
     if loppu >= holdout_alku() and _lupa is not _HOLDOUT_LUPA:
         raise Holdoutvirhe("jakso ylittaa lukitun loppujakson (%s alkaen)" % holdout_alku())
@@ -213,7 +214,7 @@ def _aja(tehdas, data, alku, loppu, _lupa=None, kynnys_pp=None, paivat_ulos=None
     for p in _paivat(alku, loppu):
         sallitut = data.universum(_ms(p))
         ehd = strat(nak, p, sallitut)
-        ehd = kyn.suodata(sal, data.con, p, ehd, set(sallitut), kynnys_pp)
+        ehd = kyn.suodata(sal, data.con, p, ehd, set(sallitut), kynnys_pp, hyoty_kerroin, viikkokatto, syyt_ulos)
         salkku.suorita_paiva(sal, data.con, p, ehd, set(sallitut))
     rivit = sal.execute("SELECT paiva, arvo FROM arvot ORDER BY paiva").fetchall()
     arvot = [rajat.ALKUPAOMA] + [r[1] for r in rivit]
@@ -225,12 +226,14 @@ def _aja(tehdas, data, alku, loppu, _lupa=None, kynnys_pp=None, paivat_ulos=None
 
 
 def aja(tehdas, data, alku, loppu, rek=None, nimi="?", parametrit=None, jakso="kehitys", kynnys_pp=None,
-        paivatuotot=False):
-    """paivatuotot=True (vaatii rek): tallenna paivatuotot kulujen jalkeen tauluun paivatuotot. Oletus: pois."""
+        paivatuotot=False, hyoty_kerroin=None, viikkokatto=None, syyt_ulos=None):
+    """paivatuotot=True (vaatii rek): tallenna paivatuotot kulujen jalkeen tauluun paivatuotot. Oletus: pois.
+    hyoty_kerroin/viikkokatto: kulusuodatin (kynnys.kulusuodata); None = ymparistomuuttujat (oletus pois)."""
     if loppu >= holdout_alku():
         raise Holdoutvirhe("jakso ylittaa lukitun loppujakson (%s alkaen); kayta holdout_arvioi()" % holdout_alku())
     paivat = [] if (paivatuotot and rek is not None) else None
-    arvot, kauppoja = _aja(tehdas, data, alku, loppu, kynnys_pp=kynnys_pp, paivat_ulos=paivat)
+    arvot, kauppoja = _aja(tehdas, data, alku, loppu, kynnys_pp=kynnys_pp, paivat_ulos=paivat, hyoty_kerroin=hyoty_kerroin,
+                           viikkokatto=viikkokatto, syyt_ulos=syyt_ulos)
     m = mit.mittarit(arvot)
     if rek is not None:
         kirjaa(rek, nimi, parametrit or {}, jakso, alku, loppu, m, kauppoja)

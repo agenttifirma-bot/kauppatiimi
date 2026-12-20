@@ -123,7 +123,9 @@ def aja_paiva(paiva, malli, markkina, sal, env, hae_llm=None, malli_avain=None):
     if konsensus.kaytossa():   # oletus pois (KAUPPA_KONSENSUS=1): kauppa vain jos toinen malli on samaa mieltä
         toinen = {"flash": "pro", "pro": "flash"}.get(malli_avain)
         ehdotus = konsensus.suodata(sal, markkina, paiva, ehdotus, konsensus.lue_ehdotus(rajat.SALKUT.get(toinen), paiva), sallitut, True)
-    ehdotus = kynnys.suodata(sal, markkina, paiva, ehdotus, sallitut)   # no-trade band (oletus pois)
+    syyt = []
+    ehdotus = kynnys.suodata(sal, markkina, paiva, ehdotus, sallitut, syyt=syyt)   # no-trade band + kulusuodatin (oletus pois)
+    tulos["kulusuodatin"] = kynnys.syykoodit(syyt) or None
     ehdotus = tasapainotus.suodata(sal, markkina, paiva, ehdotus, sallitut)   # koe 1: tasapainotustiheys (oletus pois)
     sim = salkku.suorita_paiva(sal, markkina, paiva, ehdotus, sallitut)
     tulos["sim"] = sim
@@ -145,7 +147,8 @@ def _kirjaa_tapahtuma(sal, paiva, ryhma, malli, t, kesto):
     try:
         r = sal.execute("SELECT COALESCE(SUM(tokens_in),0), COALESCE(SUM(tokens_out),0) FROM llm_kutsut WHERE paiva=?", (paiva.isoformat(),)).fetchone()
         tapahtumat.kirjaa("paiva", tapahtumat.paivan_tulos(t), ryhma=ryhma, malli=malli, virhekoodi=tapahtumat.virhekoodi(t.get("virhe")),
-                          tokens_in=r[0], tokens_out=r[1], kesto_s=round(kesto, 1), keksitty=t.get("keksitty"))
+                          tokens_in=r[0], tokens_out=r[1], kesto_s=round(kesto, 1), keksitty=t.get("keksitty"),
+                          hylkaykset=t.get("kulusuodatin"))
     except Exception:
         pass
 
@@ -206,6 +209,8 @@ def raportti(tulos, sal, markkina):
         rivit.append("Kaupat: " + ", ".join("%s %s %.1f" % (x[2], x[1].replace("USDT", ""), x[3] * x[4]) for x in sim["kaupat"]))
     else:
         rivit.append("Ei kauppoja.")
+    if tulos.get("kulusuodatin"):
+        rivit.append("Kulusuodatin ohitti kauppoja: %s" % tulos["kulusuodatin"])
     for h in sim["huomautukset"][:4]:
         rivit.append("Huom: " + h)
     alku = salkku._hae(sal, "alkupaoma")
