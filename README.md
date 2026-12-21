@@ -61,6 +61,16 @@ Simple Earn calculator endpoint and logged with its date (`--hae-korko`, `/srv/k
 The simulation is recomputed from market data on every run (deterministic, no portfolio database). The weekly report
 (`analyysi/seuranta/seuranta.py`) prints the same three comparisons. Tests: `test_peili.py`.
 
+## Claude portfolio (weekly allocation)
+
+`python3 claude_salkku.py [--hae-main] [--ei-tg]` runs the paper portfolio `claude` (A1387): once a week the cloud Claude
+writes a target allocation to `jakauma/claude.json` (format and rules in `jakauma/README.md`); the daily run makes
+no model calls and rebalances through the same simulator as flash and pro (`salkku.suorita_paiva`: same limits,
+fees, slippage and emergency brake; start capital `rajat.ALKUPAOMA`). Fail closed: an invalid or missing file means no trades
+and an alert; an allocation older than 9 days means hold, no new buys and an alert; trades only when some weight drifts more than
+5 percentage points from the (risk-clipped) target. `--tarkista FILE` validates a file. The weekly report
+(`analyysi/seuranta/seuranta.py`) compares claude, flash, pro and BTC over the same period. Tests: `test_claude_salkku.py`.
+
 ## Tests
 
 ```

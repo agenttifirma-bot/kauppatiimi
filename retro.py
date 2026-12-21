@@ -394,7 +394,9 @@ def vertailut(markkina, aloitus, viimeisin):
     return ulos
 
 
-def raportti(data_polku, salkut, tanaan, pysaytys_polku=None, havainnot_polku=None, silmukka_polku=None):
+def raportti(data_polku, salkut, tanaan, pysaytys_polku=None, havainnot_polku=None, silmukka_polku=None, lisasalkut=None):
+    """lisasalkut {nimi: polku}: naytetaan samoilla riveilla, mutta EI kayteta flash/pro-vertailuun, havaintoihin
+    eika silmukan havaintoihin (esim. claude-salkku: sen luvut eivat saa paatya mallisalkkujen kehotteisiin)."""
     rivit = ["Kauppatiimi viikkoretro (%s)" % tanaan.isoformat()]
     tiedot, raaka = {}, {}
     for nimi, polku in sorted(salkut.items()):
@@ -409,6 +411,11 @@ def raportti(data_polku, salkut, tanaan, pysaytys_polku=None, havainnot_polku=No
         rivit += r
         if t:
             tiedot[nimi] = t
+    for nimi, polku in sorted((lisasalkut or {}).items()):
+        try:
+            rivit += salkun_rivi(nimi, lue_salkku(polku), tanaan)[0]
+        except sqlite3.Error as e:
+            rivit.append("%s: kantaa ei voi lukea (%s)" % (nimi, type(e).__name__))
     if tiedot:
         alut = [t["alku"] for t in tiedot.values() if t["alku"]]
         viim = max(date.fromisoformat(t["paiva"]) for t in tiedot.values())
@@ -484,6 +491,12 @@ def main_paiva(tanaan, salkut, havainnot_polku):
     return 0
 
 
+def lisasalkut():
+    """Claude-salkku (A1387) viikkoretroon, kun sen kanta on olemassa (ennen kayttoonottoa ei muutosta)."""
+    import claude_salkku
+    return {claude_salkku.NIMI: claude_salkku.SALKKU_DB} if os.path.exists(claude_salkku.SALKKU_DB) else {}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--tg-env", default="/srv/kauppa/.env")
@@ -493,7 +506,8 @@ def main():
     tanaan = datetime.now(timezone.utc).date()
     if a.paiva:
         return main_paiva(tanaan, rajat.SALKUT, HAVAINNOT_POLKU)
-    msg = raportti(config.DB_POLKU, rajat.SALKUT, tanaan, rajat.PYSAYTYS, HAVAINNOT_POLKU, silmukka.HAVAINTO_POLKU)
+    msg = raportti(config.DB_POLKU, rajat.SALKUT, tanaan, rajat.PYSAYTYS, HAVAINNOT_POLKU, silmukka.HAVAINTO_POLKU,
+                   lisasalkut())
     print(msg)
     if not a.ei_tg:
         try:

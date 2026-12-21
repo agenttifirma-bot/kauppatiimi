@@ -387,6 +387,70 @@ def peili_osio(hakemisto, loppu):
     return rivit
 
 
+CLAUDE = "salkku_claude"
+
+
+def _eur_kurssit(hakemisto, a, b):
+    """EURUSDT {date: (open, close)} hakemiston eurkurssi.db:sta tai {} (kanta puuttuu tai virhe)."""
+    polku = os.path.join(hakemisto, "eurkurssi.db")
+    if not os.path.exists(polku):
+        return {}
+    try:
+        c = avaa(hakemisto, "eurkurssi.db")
+        try:
+            return {datetime.fromtimestamp(ts / 1000, timezone.utc).date(): (o, cl) for ts, o, cl in c.execute(
+                "select ts,open,close from hinnat where symbol='EURUSDT' and ts>=? and ts<=?", (ms(a), ms(b)))}
+        finally:
+            c.close()
+    except sqlite3.Error:
+        return {}
+
+
+def claude_osio(hakemisto, loppu):
+    """Paperisalkku claude (pilvi-Clauden viikoittainen jakauma, A1387) rinnakkain flash- ja pro-salkun ja BTC:n
+    kanssa SAMALTA jaksolta (clauden ensimmaisesta paivasta): tuotto kulujen jalkeen USDT:na ja EUR:na seka
+    suurin pudotus. Ei kaada raporttia: puuttuva kanta tai virhe -> yksi rivi."""
+    if not os.path.exists(os.path.join(hakemisto, CLAUDE + ".db")):
+        return ["Claude-salkku: ei viel\u00e4 ajettu (%s.db puuttuu viennist\u00e4)" % CLAUDE]
+    try:
+        data = {n: lue_salkku_laaja(hakemisto, n) for n in (CLAUDE,) + SALKUT}
+        rivit_c = data[CLAUDE][1]
+        if not rivit_c:
+            return ["Claude-salkku: ei viel\u00e4 yht\u00e4\u00e4n ajettua p\u00e4iv\u00e4\u00e4"]
+        a = rivit_c[0][0]
+        b = min([rivit_c[-1][0], loppu] + [r[-1][0] for _al, r, _o in data.values() if r])
+        if b < a:
+            return ["Claude-salkku: jakso ei viel\u00e4 ala (%s > %s)" % (a, b)]
+        jakso = list(paivat(a, b))
+        avaus, sulku = lue_btc(hakemisto)
+        if any(ms(p) not in sulku or ms(p) not in avaus for p in jakso):
+            return ["Claude-salkku: BTC-hinta puuttuu jaksolta"]
+        eur = _eur_kurssit(hakemisto, a, b)
+        sarjat = []
+        for n in (CLAUDE,) + SALKUT:
+            alku, rivit, _o = data[n]
+            sarjat.append((n.replace("salkku_", ""), salkun_sarja(n, alku, {p: x for p, x in rivit}, jakso)))
+        sarjat.append(("BTC osta ja pid\u00e4", passiivi_bh(jakso, avaus, sulku)))
+    except (sqlite3.Error, ValueError, KeyError, OSError) as e:
+        return ["Claude-salkku: ei saatavilla (%s)" % type(e).__name__]
+    rivit = ["Claude-salkku (paperi, pilvi-Clauden viikkojakauma) vs. flash, pro ja BTC samalta jaksolta %s .. %s, "
+             "p\u00e4ivi\u00e4 %d" % (a, b, len(jakso)),
+             "  %-18s %12s %12s %10s %10s" % ("salkku", "USDT", "EUR", "viikko", "pudotus")]
+    ka, kb = eur.get(a), eur.get(b)
+    for nimi, v in sarjat:
+        if ka and kb and ka[0] > 0 and kb[1] > 0:
+            e = pp((v[-1] / kb[1]) / (v[0] / ka[0]) - 1)
+        else:
+            e = "puuttuu"
+        vk = pp(v[-1] / v[-1 - VIIKKO_PV] - 1) if len(v) > VIIKKO_PV else "?"
+        rivit.append("  %-18s %12s %12s %10s %9.2f%%" % (nimi, pp(v[-1] / v[0] - 1), e, vk, pudotus(v) * 100))
+    rivit.append("  Tuotot kulujen ja slippagen j\u00e4lkeen; EUR: alku jakson 1. p\u00e4iv\u00e4n avauskurssilla, loppu "
+                 "viimeisen p\u00e4iv\u00e4n sulkukurssilla%s." % ("" if eur else " (eurkurssi.db puuttuu viennist\u00e4)"))
+    if len(jakso) < TAVOITE_PAIVAT:
+        rivit.append("  Johtop\u00e4\u00e4t\u00f6ksi\u00e4 ei tehd\u00e4: p\u00e4ivi\u00e4 %d/%d." % (len(jakso), TAVOITE_PAIVAT))
+    return rivit
+
+
 def jasenna(argv):
     hakemisto, loppu, min_paivat = OLETUS_HAKEMISTO, None, MIN_PAIVAT_VALI
     i = 0
@@ -415,6 +479,8 @@ def main(argv):
     print(muotoile(t, teksti))
     print("")
     print("\n".join(peili_osio(hakemisto, t["loppu"])))
+    print("")
+    print("\n".join(claude_osio(hakemisto, t["loppu"])))
     return 0
 
 
