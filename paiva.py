@@ -29,6 +29,9 @@ import toteutuneet
 
 PV = 86400000
 LLM_SYYT = {"LLMVirhe": "LLM-virhe", "Vastausvirhe": "LLM-vastausvirhe"}   # paivan syy, kun ehdotus puuttuu LLM-kutsun epaonnistumisen takia
+SEURAUS_SAANTO = "trendisaanto ilman mallia (KAUPPA_SAANTO_MALLIVIRHE=1)"
+SEURAUS_EI = "ei kauppoja"
+RISTIRIITA = "KAUPPA_SAANTO_POHJA=1 ja KAUPPA_KONSENSUS=1 yhtaaikaa: yhdistelmaa ei tueta"
 HALYTYS_AVAIN = "llm_halytys_pvm"   # salkun tila-taulussa: vuorokausi (UTC), jolta LLM-halytys on jo lahetetty
 
 
@@ -81,8 +84,11 @@ def _kirjaa_kriitikko(sal, paiva, painot, kritiikki):
 
 def aja_paiva(paiva, malli, markkina, sal, env, hae_llm=None, malli_avain=None):
     """Ajaa yhden simulaatiopaivan. Palauttaa raporttidictin. Fail closed: virhe = ei kauppoja, tila sailyy.
-    Poikkeus: KAUPPA_SAANTO_POHJA=1, jolloin LLM-virheen sattuessa trendisaanto kay silti kauppaa (saantopohja.py)."""
-    tulos = {"paiva": paiva.isoformat(), "malli": malli, "analyytikko": None, "kriitikko": None, "virhe": None, "syy": None}
+    Saantopohjallakin (KAUPPA_SAANTO_POHJA=1) mika tahansa virhe = ei kauppoja. Ainoa poikkeus: mallivirhe (LLMVirhe tai
+    Vastausvirhe, data tarkistettu kunnossa) ja KAUPPA_SAANTO_MALLIVIRHE=1 -> trendisaanto kay kauppaa (saantopohja.py).
+    tulos['seuraus'] kertoo virheen seurauksen raporttiin ja halytykseen (None, jos virhetta ei ole)."""
+    tulos = {"paiva": paiva.isoformat(), "malli": malli, "analyytikko": None, "kriitikko": None, "virhe": None, "syy": None,
+             "seuraus": None}
     btc_edell = markkina.execute("SELECT 1 FROM hinnat WHERE symbol='BTCUSDT' AND ts=?", (_ms(paiva) - PV,)).fetchone()
     if not btc_edell:
         raise salkku.Datavirhe("BTC-data puuttuu paivalta ennen %s" % paiva)
@@ -92,11 +98,13 @@ def aja_paiva(paiva, malli, markkina, sal, env, hae_llm=None, malli_avain=None):
         tulos["virhe"] = "tyhja universumi"
     ehdotus = None
     omistukset = omistukset_teksti(sal, markkina, paiva)
+    if not tulos["virhe"] and saantopohja.kaytossa() and konsensus.kaytossa():
+        tulos["virhe"] = RISTIRIITA   # fail closed ennen LLM-kutsuja (main estaa jo alussa)
     if not tulos["virhe"]:
         if _kutsut_tanaan(sal, paiva) + 2 > rajat.MAX_LLM_KUTSUJA_PAIVA:
             tulos["virhe"] = "paivan LLM-kutsukatto"
     saanto = None
-    if saantopohja.kaytossa() and sallitut:   # oletus pois (KAUPPA_SAANTO_POHJA=1): trendisaanto pohjana, malli vain poikkeamiin
+    if saantopohja.kaytossa() and not tulos["virhe"]:   # oletus pois (KAUPPA_SAANTO_POHJA=1): trendisaanto pohjana, malli vain poikkeamiin
         saanto = saantopohja.saannon_ehdotus(markkina, sal, paiva, sallitut)
     if not tulos["virhe"]:
         rooli = "analyytikko"
@@ -125,13 +133,20 @@ def aja_paiva(paiva, malli, markkina, sal, env, hae_llm=None, malli_avain=None):
             tulos["virhe"] = "%s: %s" % (type(e).__name__, e)
             tulos["syy"] = LLM_SYYT.get(type(e).__name__)
             ehdotus = None
-    if saantopohja.kaytossa() and sallitut:   # saanto voittaa, ellei poikkeama tayta ehtoja; jokainen poikkeama kirjataan
+    mallivirhe = tulos["virhe"] is not None and tulos["syy"] in LLM_SYYT.values()   # vain LLM-poikkeus asettaa syyn
+    if saanto is not None and (not tulos["virhe"] or (mallivirhe and saantopohja.mallivirhe_sallittu())):
+        # saanto voittaa, ellei poikkeama tayta ehtoja; jokainen poikkeama kirjataan
         a = tulos["analyytikko"]
         raaka = a.get("paino") if (a and tulos["kriitikko"] and not tulos["virhe"]) else None   # analyytikko ennen kriitikkoa
         ehdotus, tieto = saantopohja.paata(saanto, raaka, a, teksti, saantopohja.luottamusraja())
         ehdotus = saantopohja.lopullinen(ehdotus, tulos["kriitikko"])   # kriitikko voi vain pienentaa tai estaa
         tieto["kirjattu"] = saantopohja.kirjaa(sal, paiva, tieto, tulos["analyytikko"])
         tulos["saantopohja"] = tieto
+        if tulos["virhe"]:
+            tulos["seuraus"] = SEURAUS_SAANTO
+    if tulos["virhe"] and tulos["seuraus"] is None:
+        tulos["seuraus"] = SEURAUS_EI
+        ehdotus = None   # fail closed: virhe = ei kauppoja (tila sailyy)
     if konsensus.kaytossa():   # oletus pois (KAUPPA_KONSENSUS=1): kauppa vain jos toinen malli on samaa mieltä
         toinen = {"flash": "pro", "pro": "flash"}.get(malli_avain)
         ehdotus = konsensus.suodata(sal, markkina, paiva, ehdotus, konsensus.lue_ehdotus(rajat.SALKUT.get(toinen), paiva), sallitut, True)
@@ -190,7 +205,7 @@ def halyta_llm(sal, malli, tulos, env_tg, tanaan, laheta=None):
     try:
         if salkku._hae(sal, HALYTYS_AVAIN) == tanaan.isoformat():
             return False
-        seuraus = "trendisaanto ilman mallia" if tulos.get("saantopohja") else "ei kauppoja"
+        seuraus = tulos.get("seuraus") or SEURAUS_EI
         msg = ("Kauppatiimi HALYTYS (%s): %s paivalla %s, %s (%s). "
                "Tarkista LLM-yhteys; seuraava halytys aikaisintaan huomenna." % (malli, tulos["syy"], tulos["paiva"], seuraus, tulos["virhe"]))
         print(msg)
@@ -208,7 +223,7 @@ def raportti(tulos, sal, markkina):
     rivit = ["Kauppatiimi (%s) %s" % (tulos["malli"], tulos["paiva"])]
     a, k = tulos["analyytikko"], tulos["kriitikko"]
     if tulos["virhe"]:
-        rivit.append("VIRHE: %s -> %s" % (tulos["virhe"], "trendisaanto ilman mallia" if tulos.get("saantopohja") else "ei kauppoja"))
+        rivit.append("VIRHE: %s -> %s" % (tulos["virhe"], tulos.get("seuraus") or SEURAUS_EI))
     elif a and a.get("en_tieda"):
         rivit.append("Analyytikko: en tieda (%s)" % a.get("syy", ""))
     elif a:
@@ -284,6 +299,8 @@ def main():
             except llm.LLMVirhe:
                 pass
         return 0
+    if saantopohja.kaytossa() and konsensus.kaytossa():
+        print("Kauppatiimi (%s): VIRHE %s, ei ajoa" % (malli, RISTIRIITA)); return 3
     markkina = db.avaa(config.DB_POLKU)
     sal = salkku.avaa(a.salkku_db)
     try:

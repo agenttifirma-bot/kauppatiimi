@@ -3,7 +3,8 @@
 OLETUS POIS: toimii vain, jos KAUPPA_SAANTO_POHJA=1. Pois paalta paivaajo toimii kuten ennen (mallin ehdotus).
 Paalla:
   1. Pohja on trendisaanto (saantosalkku.trendi_painot: kolikko mukaan, jos eilinen sulku > 100 pv keskiarvo,
-     tasapainot, yhteensa 0,8, yksittainen enintaan rajat.MAX_POSITIO). Tavoitepainot lasketaan maanantain datasta ja
+     tasapainot, yhteensa osuus() = KAUPPA_SAANTO_OSUUS (oletus 0,3, sallittu 0 < x <= 0,8; muu arvo -> oletus),
+     yksittainen enintaan rajat.MAX_POSITIO). Tavoitepainot lasketaan maanantain datasta ja
      pysyvat samoina koko viikon (backtestin trendi(reb=7) laskee 7 pv valein aloituspaivasta, ei maanantaista).
   2. Mallille kerrotaan saannon ehdotus. Jos analyytikon ehdotus poikkeaa saannosta, poikkeama
      hyvaksytaan vain, jos KAIKKI ehdot tayttyvat: vastauksessa on poikkeama_perustelu (vahintaan MIN_PERUSTELU
@@ -11,8 +12,13 @@ Paalla:
      taulukosta puuttuvia lukuja tai symboleja (tarkistus.tarkista_perustelu). Muuten saanto voittaa.
      Kriitikko sailyttaa jarruvallan: sen pienennys tai hylkays koskee voittajaa (saantoa tai poikkeamaa).
      Huom: tarkista_perustelu ohittaa kokonaisluvut 0-100 ilman %-merkkia, joten lukutarkistus on osittainen.
+  Fail closed (paiva.aja_paiva): mika tahansa tulos['virhe'] (tyhja universumi, LLM-kutsukatto, ristiriitaiset
+     valitsimet) -> ei kauppoja, ei saantoakaan. Ainoa poikkeus on mallivirhe datan ollessa kunnossa (LLMVirhe tai
+     Vastausvirhe): silloin saanto saa kayda kauppaa vain, jos KAUPPA_SAANTO_MALLIVIRHE=1 (oletus pois).
+     KAUPPA_KONSENSUS=1 yhdessa taman kanssa estetaan (paiva.main palauttaa 3, aja_paiva fail closed).
   3. Jokainen poikkeama (hyvaksytty tai hylatty) kirjataan salkkukannan tauluun saanto_poikkeamat: paiva, kolikko,
-     saannon ja mallin paino, perustelu, luottamus, hyvaksytty, syy. Kirjaus ei koskaan kaada ajoa.
+     saannon ja mallin paino, perustelu, luottamus, hyvaksytty, syy. Kirjaus ei koskaan kaada ajoa eika kommitoi:
+     rivit tallentuvat paivaajon omassa commitissa (salkku), ja keskeneraiset rivit perutaan savepointilla.
   4. tulokset()/raportti() laskevat jalkikateen poikkeaman 3 paivan vaikutuksen (vain luku).
 Ei koske salkku.py:hyn, riskivahti.py:hyn eika rajoihin: salkku siivoaa lopullisen ehdotuksen omilla rajoillaan.
 Paperiraha. Puhdasta koodia, ei omia LLM-kutsuja."""
@@ -34,13 +40,29 @@ MIN_PERUSTELU = 20        # poikkeama_perustelu vahintaan nain monta merkkia (ty
 LUOTTAMUS = {"matala": 0, "keskitaso": 1, "korkea": 2}
 OLETUSRAJA = "korkea"
 IKKUNA = 100              # samat kiinteat parametrit kuin saantosalkku.strategiat()["trendi100"]
-OSUUS = 0.8
+OSUUS_OLETUS = 0.3       # sijoitusaste; 0,8 tuotti paperijaksolla -25 % ja hatajarrun (vertailu 2026-12-20)
+OSUUS_MAX = 0.8
 TASAPAINOTUSPAIVA = 0     # maanantai
 TULOS_PV = 3              # poikkeaman seurantaikkuna (paivaa, kauppapaiva mukaan lukien)
 
 
 def kaytossa(env=None):
     return (os.environ if env is None else env).get("KAUPPA_SAANTO_POHJA") == "1"
+
+
+def mallivirhe_sallittu(env=None):
+    """KAUPPA_SAANTO_MALLIVIRHE=1: saanto saa kayda kauppaa, kun mallikutsu epaonnistui mutta data on kunnossa. Oletus pois."""
+    return (os.environ if env is None else env).get("KAUPPA_SAANTO_MALLIVIRHE") == "1"
+
+
+def osuus(env=None):
+    """Saannon sijoitusaste KAUPPA_SAANTO_OSUUS. Tyhja, ei-luku tai alueen 0 < x <= OSUUS_MAX ulkopuolella -> OSUUS_OLETUS."""
+    r = (os.environ if env is None else env).get("KAUPPA_SAANTO_OSUUS")
+    try:
+        x = float(r)
+    except (TypeError, ValueError):
+        return OSUUS_OLETUS
+    return x if 0 < x <= OSUUS_MAX else OSUUS_OLETUS
 
 
 def luottamusraja(env=None):
@@ -71,12 +93,13 @@ class MarkkinaSulut:
         return ulos
 
 
-def saannon_ehdotus(markkina, sal, paiva, sallitut):
+def saannon_ehdotus(markkina, sal, paiva, sallitut, osuus_=None):
     """Saannon tavoitepainot paivalle D: viimeisimman maanantain (D mukaan lukien) trendisaanto, vain paivan universumin kolikot.
     Kiinteat tavoitepainot koko viikon (kuten backtestin trendi(reb=7)): simulaattori tasapainottaa ajautuman, ja
     hyvaksytty poikkeama on voimassa vain sen paivan. sal-parametri sailyy rajapinnassa, saanto ei riipu salkun tilasta."""
     maanantai = paiva - timedelta(days=(paiva.weekday() - TASAPAINOTUSPAIVA) % 7)
-    w = saantosalkku.trendi_painot(MarkkinaSulut(markkina), _ms(maanantai), set(sallitut), IKKUNA, OSUUS)
+    w = saantosalkku.trendi_painot(MarkkinaSulut(markkina), _ms(maanantai), set(sallitut), IKKUNA,
+                                    osuus() if osuus_ is None else osuus_)
     return {s: x for s, x in w.items() if s in sallitut}
 
 
@@ -139,20 +162,34 @@ def lopullinen(ehdotus, kritiikki):
 
 
 def kirjaa(sal, paiva, tieto, analyytikko):
-    """Kirjaa poikkeaman jokaisen kolikon omana rivinaan. Palauttaa rivien maaran tai virheen tyypin nimen (ei koskaan nosta)."""
+    """Kirjaa poikkeaman jokaisen kolikon omana rivinaan. Palauttaa rivien maaran tai virheen tyypin nimen (ei koskaan nosta).
+    Ei kommitoi: rivit jaavat avoimeen transaktioon ja tallentuvat paivaajon commitissa (salkku.suorita_paiva). Jos
+    paivaajo kaatuu ennen sita, rivit eivat jaa kantaan. Kirjausvirhe perutaan savepointiin, joten osittainen kirjaus
+    (esim. DELETE ilman INSERTia) ei paady paivaajon commitiin."""
     if not tieto.get("poikkeama"):
         return 0
     a = analyytikko or {}
+    savepoint = False
     try:
+        if not sal.in_transaction:
+            sal.execute("BEGIN")   # muuten uloin RELEASE kommitoisi
+        sal.execute("SAVEPOINT saantopohja_kirjaus")
+        savepoint = True
         sal.execute(TAULU)
         sal.execute("DELETE FROM saanto_poikkeamat WHERE paiva=?", (paiva.isoformat(),))   # uusinta-ajo korvaa paivan rivit
         for s, (ws, wm) in tieto["erot"].items():
             sal.execute("INSERT OR REPLACE INTO saanto_poikkeamat VALUES (?,?,?,?,?,?,?,?)",
                         (paiva.isoformat(), s, ws, wm, 1 if tieto["hyvaksytty"] else 0, tieto["syy"],
                          str(a.get("poikkeama_perustelu") or "")[:300], a.get("luottamus")))
-        sal.commit()
+        sal.execute("RELEASE saantopohja_kirjaus")
         return len(tieto["erot"])
     except Exception as e:   # kirjaus ei saa kaataa ajoa
+        if savepoint:
+            try:
+                sal.execute("ROLLBACK TO saantopohja_kirjaus")
+                sal.execute("RELEASE saantopohja_kirjaus")
+            except Exception:
+                pass
         return type(e).__name__
 
 

@@ -21,6 +21,7 @@ from test_k2 import luo_kanta, D, D_MS, PV
 from test_k3 import ALKU, markkina, ms
 from test_k4 import ENV, SYM, valemalli
 
+YMPARISTO = ("KAUPPA_SAANTO_POHJA", "KAUPPA_SAANTO_LUOTTAMUS", "KAUPPA_KONSENSUS", "KAUPPA_SAANTO_MALLIVIRHE", "KAUPPA_SAANTO_OSUUS")
 PERUSTELU = "BTC trend is weak in the table, cutting exposure is safer today"
 HYVAKSY = '{"paatos": "hyvaksy", "ongelmat": []}'
 
@@ -115,7 +116,7 @@ class PaivaajoTesti(unittest.TestCase):
         self._s = config.SYMBOLIT
         config.SYMBOLIT = SYM
         self.assertEqual(D.weekday(), sp.TASAPAINOTUSPAIVA)
-        self.saanto = saantosalkku.trendi_painot(sp.MarkkinaSulut(self.mk), D_MS, set(SYM), sp.IKKUNA, sp.OSUUS)
+        self.saanto = saantosalkku.trendi_painot(sp.MarkkinaSulut(self.mk), D_MS, set(SYM), sp.IKKUNA, sp.OSUUS_OLETUS)
         self.assertTrue(self.saanto, "testidatassa pitaa olla trendissa olevia kolikoita")
 
     def tearDown(self):
@@ -124,7 +125,7 @@ class PaivaajoTesti(unittest.TestCase):
     def aja(self, vastaukset, env):
         hae = valemalli(vastaukset)
         with mock.patch.dict(os.environ, env, clear=False):
-            for k in ("KAUPPA_SAANTO_POHJA", "KAUPPA_SAANTO_LUOTTAMUS", "KAUPPA_KONSENSUS"):
+            for k in YMPARISTO:
                 if k not in env:
                     os.environ.pop(k, None)
             t = paiva.aja_paiva(D, "m", self.mk, self.sal, ENV, hae)
@@ -141,18 +142,87 @@ class PaivaajoTesti(unittest.TestCase):
             self.assertIn("BASELINE RULE", hae.kutsut[0]["messages"][0]["content"])
             self.assertIsNone(poikkeamat(self.sal))   # ei poikkeamaa -> ei kirjausta
 
-    def test_1b_llm_virhe_saanto_silti_pohjana(self):
+    def test_1b_llm_virhe_oletuksena_ei_kauppoja(self):
         import llm
-        t, _ = self.aja([llm.LLMVirhe("URLError")], {"KAUPPA_SAANTO_POHJA": "1"})
+        for virhe, syy in (([llm.LLMVirhe("URLError")], "LLM-virhe"), (["ei jsonia"], "LLM-vastausvirhe")):
+            self.sal = salkku.avaa(":memory:")
+            t, _ = self.aja(virhe, {"KAUPPA_SAANTO_POHJA": "1"})
+            self.assertIsNone(ehdotus_kannasta(self.sal, D), syy)   # fail closed: saantokaan ei kay kauppaa
+            self.assertEqual(t["sim"]["kaupat"], [])
+            self.assertNotIn("saantopohja", t)
+            self.assertIsNone(poikkeamat(self.sal))
+            self.assertEqual(t["syy"], syy)
+            r = paiva.raportti(t, self.sal, self.mk)
+            self.assertIn("-> ei kauppoja", r)
+            self.assertNotIn("trendisaanto", r)
+            viestit = []
+            self.assertTrue(paiva.halyta_llm(self.sal, "m", t, {}, D, lambda m, e: viestit.append(m) or True))
+            self.assertIn(syy + " paivalla", viestit[0])
+            self.assertIn("ei kauppoja", viestit[0])
+            self.assertNotIn("trendisaanto", viestit[0])
+
+    def test_1b_mallivirhe_saanto_vain_erikseen_sallittuna(self):
+        import llm
+        t, _ = self.aja([llm.LLMVirhe("URLError")], {"KAUPPA_SAANTO_POHJA": "1", "KAUPPA_SAANTO_MALLIVIRHE": "1"})
         self.assertEqual(ehdotus_kannasta(self.sal, D), self.saanto)
         self.assertEqual(t["syy"], "LLM-virhe")   # halytys toimii kuten ennen
         r = paiva.raportti(t, self.sal, self.mk)
-        self.assertIn("VIRHE: LLMVirhe: URLError -> trendisaanto ilman mallia", r)
+        self.assertIn("VIRHE: LLMVirhe: URLError -> trendisaanto ilman mallia (KAUPPA_SAANTO_MALLIVIRHE=1)", r)
         self.assertNotIn("ei kauppoja", r)
         viestit = []
         self.assertTrue(paiva.halyta_llm(self.sal, "m", t, {}, D, lambda m, e: viestit.append(m) or True))
+        self.assertIn("LLM-virhe paivalla", viestit[0])
         self.assertIn("trendisaanto ilman mallia", viestit[0])
         self.assertNotIn("ei kauppoja", viestit[0])
+        for arvo in ("0", "true", ""):   # vain arvo 1 sallii
+            self.sal = salkku.avaa(":memory:")
+            self.aja([llm.LLMVirhe("URLError")], {"KAUPPA_SAANTO_POHJA": "1", "KAUPPA_SAANTO_MALLIVIRHE": arvo})
+            self.assertIsNone(ehdotus_kannasta(self.sal, D), arvo)
+
+    def test_1d_kutsukatto_ei_kauppaa_vaikka_mallivirhe_sallittu(self):
+        paiva._kutsut_tanaan(self.sal, D)
+        for _ in range(rajat.MAX_LLM_KUTSUJA_PAIVA):
+            self.sal.execute("INSERT INTO llm_kutsut VALUES (?,?,?,?,?)", (D.isoformat(), "analyytikko", "m", 0, 0))
+        with mock.patch.object(sp, "saannon_ehdotus", side_effect=AssertionError("saantoa ei saa laskea")):
+            t, hae = self.aja([], {"KAUPPA_SAANTO_POHJA": "1", "KAUPPA_SAANTO_MALLIVIRHE": "1"})
+        self.assertEqual(hae.kutsut, [])
+        self.assertEqual(t["virhe"], "paivan LLM-kutsukatto")
+        self.assertIsNone(t["syy"])   # ei mallivirhe -> ei LLM-halytysta
+        self.assertIsNone(ehdotus_kannasta(self.sal, D))
+        self.assertEqual(t["sim"]["kaupat"], [])
+        self.assertIn("VIRHE: paivan LLM-kutsukatto -> ei kauppoja", paiva.raportti(t, self.sal, self.mk))
+        self.assertFalse(paiva.halyta_llm(self.sal, "m", t, {}, D, lambda m, e: self.fail("ei halytysta")))
+
+    def test_1e_btc_data_puuttuu_palaa_ennen_saantoa(self):
+        self.mk.execute("DELETE FROM hinnat WHERE symbol='BTCUSDT' AND ts=?", (D_MS - PV,))
+        with mock.patch.object(sp, "saannon_ehdotus", side_effect=AssertionError("saantoa ei saa laskea")):
+            with self.assertRaises(salkku.Datavirhe):
+                self.aja([analyysi(self.saanto, poikkeama=None), HYVAKSY], {"KAUPPA_SAANTO_POHJA": "1", "KAUPPA_SAANTO_MALLIVIRHE": "1"})
+        self.assertIsNone(self.sal.execute("SELECT 1 FROM paatokset").fetchone())
+        self.assertEqual(self.sal.execute("SELECT COUNT(*) FROM kaupat").fetchone()[0], 0)
+
+    def test_5_konsensus_ja_saantopohja_estetaan(self):
+        t, hae = self.aja([analyysi(self.saanto, poikkeama=None), HYVAKSY], {"KAUPPA_SAANTO_POHJA": "1", "KAUPPA_KONSENSUS": "1"})
+        self.assertEqual(t["virhe"], paiva.RISTIRIITA)
+        self.assertEqual(hae.kutsut, [])   # ei LLM-kutsuja
+        self.assertIn(ehdotus_kannasta(self.sal, D), (None, {}))   # konsensus palauttaa virheessa nykypainot (tyhja salkku)
+        self.assertEqual(t["sim"]["kaupat"], [])
+        self.assertIn("yhdistelmaa ei tueta -> ei kauppoja", paiva.raportti(t, self.sal, self.mk))
+
+    def test_6_osuus_konfiguroitava(self):
+        tyhja = salkku.avaa(":memory:")
+        for env, odotettu in (({}, 0.3), ({"KAUPPA_SAANTO_OSUUS": "0.5"}, 0.5), ({"KAUPPA_SAANTO_OSUUS": "0.8"}, 0.8),
+                              ({"KAUPPA_SAANTO_OSUUS": "0.9"}, 0.3), ({"KAUPPA_SAANTO_OSUUS": "0"}, 0.3),
+                              ({"KAUPPA_SAANTO_OSUUS": "-1"}, 0.3), ({"KAUPPA_SAANTO_OSUUS": "x"}, 0.3),
+                              ({"KAUPPA_SAANTO_OSUUS": "nan"}, 0.3)):
+            self.assertEqual(sp.osuus(env), odotettu, env)
+            with mock.patch.dict(os.environ, env, clear=False):
+                if not env:
+                    os.environ.pop("KAUPPA_SAANTO_OSUUS", None)
+                w = sp.saannon_ehdotus(self.mk, tyhja, D, set(SYM))
+            self.assertEqual(w, saantosalkku.trendi_painot(sp.MarkkinaSulut(self.mk), D_MS, set(SYM), sp.IKKUNA, odotettu), env)
+            self.assertLessEqual(sum(w.values()), odotettu + 1e-9)
+        self.assertEqual(sp.OSUUS_OLETUS, 0.3)
 
     def test_1c_kriitikko_jarruttaa_saantoa(self):
         t, _ = self.aja([analyysi(self.saanto, poikkeama=None), '{"paatos": "hylkaa", "ongelmat": []}'], {"KAUPPA_SAANTO_POHJA": "1"})
@@ -249,6 +319,30 @@ class TulosTesti(unittest.TestCase):
         rikki.execute.side_effect = sqlite3.OperationalError("lukittu")
         self.assertEqual(sp.kirjaa(rikki, self.p, {"poikkeama": True, "hyvaksytty": False, "syy": "x", "erot": {"A": (0, 1)}}, {}), "OperationalError")
 
+    def test_kirjaa_ei_kommitoi_ja_peruu_osittaisen(self):
+        with tempfile.TemporaryDirectory() as d:
+            polku = os.path.join(d, "s.db")
+            sal = salkku.avaa(polku)
+            toinen = sqlite3.connect(polku, timeout=1)
+            tieto = {"poikkeama": True, "hyvaksytty": False, "syy": "x", "erot": {"BTCUSDT": (0.1, 0.0)}}
+            self.assertEqual(sp.kirjaa(sal, self.p, tieto, {}), 1)
+            self.assertTrue(sal.in_transaction)   # ei commitia kesken paivaajon
+            with self.assertRaises(sqlite3.OperationalError):   # taulua ei viela nay muille
+                toinen.execute("SELECT * FROM saanto_poikkeamat").fetchall()
+            sal.commit()   # paivaajon oma commit (salkku)
+            self.assertEqual(toinen.execute("SELECT symbol FROM saanto_poikkeamat").fetchall(), [("BTCUSDT",)])
+            # osittainen kirjaus (DELETE onnistuu, INSERT kaatuu NOT NULL -rajoitteeseen) perutaan savepointiin
+            rikki = {"poikkeama": True, "hyvaksytty": False, "syy": "x", "erot": {"ETHUSDT": (None, 0.0)}}
+            self.assertEqual(sp.kirjaa(sal, self.p, rikki, {}), "IntegrityError")
+            sal.commit()
+            self.assertEqual(toinen.execute("SELECT symbol FROM saanto_poikkeamat").fetchall(), [("BTCUSDT",)])
+            # kaatuva paivaajo: rivit eivat jaa kantaan
+            sp.kirjaa(sal, self.p + timedelta(days=1), tieto, {})
+            sal.rollback()
+            self.assertEqual(toinen.execute("SELECT COUNT(*) FROM saanto_poikkeamat").fetchone()[0], 1)
+            toinen.close()
+            sal.close()
+
     def test_raportti_ja_tyhja(self):
         t = sp.raportti(self.sal, self.mk)
         self.assertIn("Hyvaksytyt (toteutuivat): 1 kolikkorivia 1 paivalta, valmiita 1", t)
@@ -266,7 +360,7 @@ class MainTesti(unittest.TestCase):
         kohde = sqlite3.connect(self.mk_polku)
         mk.backup(kohde)
         kohde.close()
-        self.saanto = saantosalkku.trendi_painot(sp.MarkkinaSulut(mk), D_MS, set(SYM), sp.IKKUNA, sp.OSUUS)
+        self.saanto = saantosalkku.trendi_painot(sp.MarkkinaSulut(mk), D_MS, set(SYM), sp.IKKUNA, sp.OSUUS_OLETUS)
         self.sal_polku = os.path.join(self.d.name, "salkku_testi.db")
         sal = salkku.avaa(self.sal_polku)
         salkku._aseta(sal, "viimeisin_paiva", (D - timedelta(days=1)).isoformat())
@@ -288,7 +382,8 @@ class MainTesti(unittest.TestCase):
                 mock.patch.object(config, "SYMBOLIT", SYM), mock.patch("llm._http_post", http), \
                 mock.patch.object(tapahtumat, "POLKU", os.path.join(self.d.name, "t.jsonl")), \
                 mock.patch.dict(os.environ, {"KAUPPA_SAANTO_POHJA": "1"}), mock.patch("builtins.print"):
-            os.environ.pop("KAUPPA_KONSENSUS", None)
+            for k in YMPARISTO[1:]:
+                os.environ.pop(k, None)
             self.assertEqual(paiva.main(), 0)
         sal = salkku.avaa(self.sal_polku)
         self.assertEqual(ehdotus_kannasta(sal, D), {"BTCUSDT": 0.03})
@@ -314,6 +409,21 @@ class MainTesti(unittest.TestCase):
             tulos.clear()
             self.assertEqual(sp.main(["--salkku-db", self.sal_polku, "--markkina", self.mk_polku]), 0)
         self.assertTrue(tulos[0].startswith("Saantopohjan poikkeamat (3 pv"), tulos)
+
+    def test_main_estaa_konsensus_ja_saantopohja(self):
+        http = mock.Mock(side_effect=AssertionError("ei LLM-kutsuja"))
+        argv = ["paiva.py", "--malli", "flash", "--salkku-db", self.sal_polku, "--llm-env", self.env, "--ei-tg"]
+        tulos = []
+        with mock.patch.object(sys, "argv", argv), mock.patch.object(config, "DB_POLKU", self.mk_polku), \
+                mock.patch.object(config, "SYMBOLIT", SYM), mock.patch("llm._http_post", http), \
+                mock.patch.object(tapahtumat, "POLKU", os.path.join(self.d.name, "t.jsonl")), \
+                mock.patch.dict(os.environ, {"KAUPPA_SAANTO_POHJA": "1", "KAUPPA_KONSENSUS": "1"}), \
+                mock.patch("builtins.print", side_effect=lambda *a: tulos.append(" ".join(map(str, a)))):
+            self.assertEqual(paiva.main(), 3)
+        self.assertIn(paiva.RISTIRIITA, tulos[0])
+        sal = salkku.avaa(self.sal_polku)
+        self.assertEqual(sal.execute("SELECT COUNT(*) FROM paatokset").fetchone()[0], 0)
+        sal.close()
 
 
 if __name__ == "__main__":
