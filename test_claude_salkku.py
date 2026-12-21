@@ -173,6 +173,16 @@ class PaivaajoTesti(unittest.TestCase):
         self.assertEqual(t[1][1], "ok")
         self.assertTrue(t[1][0]["kaupat"])
 
+    def test_universumista_pudonnut_pieni_omistus_myydaan_kynnyksesta_huolimatta(self):
+        j = jakauma({"BTCUSDT": 0.10, "SOLUSDT": 0.03})
+        mk = markkina({s: [(100, 100)] * 4 for s in S})
+        con = salkku.avaa(":memory:")
+        cs.aja_paiva(con, mk, ALKU, j, set(S))
+        sim, tila, huom = cs.aja_paiva(con, mk, ALKU + timedelta(days=1), j, {"BTCUSDT", "ETHUSDT"})
+        self.assertEqual(tila, "ok")
+        self.assertEqual([(k[1], k[2]) for k in sim["kaupat"]], [("SOLUSDT", "SELL")])
+        self.assertNotIn("SOLUSDT", salkku.positiot(con))
+
     def test_universumin_ulkopuolinen_jatetaan_pois(self):
         t, _ = ajo([jakauma({"BTCUSDT": 0.10, "SOLUSDT": 0.05})], universumi={"BTCUSDT", "ETHUSDT"})
         sim, tila, huom = t[0]
@@ -213,6 +223,30 @@ class LahdeTesti(unittest.TestCase):
         self.assertEqual((j["paatetty"], lahde), (date(2026, 12, 14), "valimuisti"))
         self.assertTrue(any("OSError" in h for h in huom))
 
+    def test_virheellinen_paikallinen_ei_ohiteta_vanhemmalla_valimuistilla(self):
+        kirjoita(self.vm, teksti(paatetty="2026-12-14"))
+        kirjoita(self.repo, teksti(paatetty="2026-12-21", painot={"FOOUSDT": 0.1}))
+        for hae, hakija in ((False, None), (True, lambda u: (_ for _ in ()).throw(OSError("verkko")))):
+            j, _, huom = cs.valitse_jakauma(self.repo, self.vm, hae, hakija, TANAAN)
+            self.assertIsNone(j)
+            self.assertTrue(any("tuntematon kolikko" in h for h in huom))
+
+    def test_virheellinen_valimuisti_on_virhe(self):
+        kirjoita(self.vm, "{rikki")
+        kirjoita(self.repo, teksti(paatetty="2026-12-21"))
+        self.assertIsNone(cs.valitse_jakauma(self.repo, self.vm, False, None, TANAAN)[0])
+
+    def test_tasapelissa_paikallinen_voittaa(self):
+        kirjoita(self.vm, teksti(paatetty="2026-12-14", painot={"BTCUSDT": 0.1}))
+        kirjoita(self.repo, teksti(paatetty="2026-12-14", painot={"ETHUSDT": 0.1}))
+        j, lahde, _ = cs.valitse_jakauma(self.repo, self.vm, False, None, TANAAN)
+        self.assertEqual((lahde, j["painot"]), ("repo", {"ETHUSDT": 0.1}))
+
+    def test_puuttuva_paikallinen_ei_esta_valimuistia(self):
+        kirjoita(self.vm, teksti(paatetty="2026-12-14"))
+        j, lahde, _ = cs.valitse_jakauma(self.repo, self.vm, False, None, TANAAN)
+        self.assertEqual(lahde, "valimuisti")
+
     def test_vain_paikallinen(self):
         kirjoita(self.repo, teksti())
         j, lahde, _ = cs.valitse_jakauma(self.repo, self.vm, False, None, TANAAN)
@@ -228,6 +262,76 @@ class LahdeTesti(unittest.TestCase):
         j, _, huom = cs.valitse_jakauma(self.repo, self.vm, False, None, TANAAN)
         self.assertIsNone(j)
         self.assertTrue(huom)
+
+
+class MainHalytysTesti(unittest.TestCase):
+    """Paiva-ajo main(): virhe- ja vanha-tila lahettavat halytyksen; virhe -> paluukoodi 1, ei kauppoja."""
+
+    def setUp(self):
+        import config
+        import db
+        import notify
+        from unittest import mock
+        self.d = tempfile.TemporaryDirectory()
+        mk = os.path.join(self.d.name, "markkina.db")
+        con = db.avaa(mk)
+        from test_k3 import ms
+        for s in S:
+            db.lisaa_hinnat(con, s, [(ms(ALKU + timedelta(days=i)), 100, 101, 99, 100, 1, 1, 1) for i in range(40)])
+        con.close()
+        self.viim = ALKU + timedelta(days=39)
+        self.tg = os.path.join(self.d.name, "tg.env")
+        kirjoita(self.tg, "")
+        self.lahetetyt = []
+        self.paikat = [mock.patch.object(config, "DB_POLKU", mk),
+                       mock.patch.object(rajat, "PYSAYTYS", os.path.join(self.d.name, "PYSAYTYS")),
+                       mock.patch.object(notify, "laheta", lambda t, e: self.lahetetyt.append(t) or True),
+                       mock.patch.object(config, "SYMBOLIT", sorted(S))]
+        for p in self.paikat:
+            p.start()
+
+    def tearDown(self):
+        for p in self.paikat:
+            p.stop()
+        self.d.cleanup()
+
+    def aja(self, jakauma_teksti=None):
+        polku = os.path.join(self.d.name, "claude.json")
+        if jakauma_teksti is not None:
+            kirjoita(polku, jakauma_teksti)
+        db = os.path.join(self.d.name, "salkku_claude.db")
+        import io
+        from contextlib import redirect_stdout
+        with redirect_stdout(io.StringIO()):
+            rc = cs.main(["--salkku-db", db, "--jakauma", polku, "--valimuisti", os.path.join(self.d.name, "vm.json"),
+                          "--tg-env", self.tg])
+        con = sqlite3.connect(db)
+        try:
+            kaupat = con.execute("SELECT COUNT(*) FROM kaupat").fetchone()[0]
+        finally:
+            con.close()
+        return rc, kaupat
+
+    def test_puuttuva_jakauma_halyttaa_ei_kauppoja_rc1(self):
+        rc, kaupat = self.aja()
+        self.assertEqual((rc, kaupat), (1, 0))
+        self.assertTrue(any("HALYTYS" in t and "virheellinen" in t for t in self.lahetetyt))
+
+    def test_virheellinen_jakauma_halyttaa(self):
+        rc, kaupat = self.aja(teksti(paatetty=(self.viim - timedelta(days=1)).isoformat(), painot={"FOOUSDT": 0.1}))
+        self.assertEqual((rc, kaupat), (1, 0))
+        self.assertTrue(any("HALYTYS" in t and "FOOUSDT" in t for t in self.lahetetyt))
+
+    def test_vanha_jakauma_halyttaa_ei_ostoja(self):
+        rc, kaupat = self.aja(teksti(paatetty=(self.viim - timedelta(days=10)).isoformat()))
+        self.assertEqual((rc, kaupat), (0, 0))
+        self.assertTrue(any("HALYTYS" in t and "vanhentunut" in t for t in self.lahetetyt))
+
+    def test_kelvollinen_jakauma_ostaa_ei_halytysta(self):
+        rc, kaupat = self.aja(teksti(paatetty=(self.viim - timedelta(days=1)).isoformat()))
+        self.assertEqual(rc, 0)
+        self.assertGreater(kaupat, 0)
+        self.assertFalse(any("HALYTYS" in t for t in self.lahetetyt))
 
 
 class HalytysTesti(unittest.TestCase):

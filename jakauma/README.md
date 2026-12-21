@@ -34,7 +34,8 @@ riskirajat pätevät, vaikka jakauma pyytäisi muuta:
 - käteistä vähintään 10 % (`rajat.KATEISPUSKURI_MIN`); kolikoiden yhteispaino skaalataan enintään 0,90:een
 - hätäjarru 25 %:n pudotuksessa, kauppamääräraja, kulut 0,1 % ja slippage 0,1 % per kauppa
 - vain päivän universumin kolikot (sama 20 kolikon volyymiuniversumi kuin flash- ja pro-salkuilla). Muut jätetään
-  pois tavoitteesta, ja niistä tulee huomautus raporttiin.
+  pois tavoitteesta, ja niistä tulee huomautus raporttiin. Universumista pudonnut omistus myydään kynnyksestä
+  riippumatta, kuten flash- ja pro-salkuissa.
 
 Säännöt:
 
@@ -54,7 +55,11 @@ Päiväajo lukee jakauman kahdesta lähteestä:
   (ei tunnusta). Onnistunut haku on määräävä, ja kelvollinen kopio tallennetaan välimuistiin
   `/srv/kauppa/data/claude_jakauma.json`. Jos haettu tiedosto on virheellinen, kauppoja ei tehdä.
 - Jos haku epäonnistuu (esim. verkko), käytetään välimuistin ja koodihakemiston
-  (`/srv/kauppa/k1/jakauma/claude.json`) kelvollisista sitä, jonka `paatetty` on uudempi.
+  (`/srv/kauppa/k1/jakauma/claude.json`) tiedostoista sitä, jonka `paatetty` on uudempi (tasapelissä
+  koodihakemiston tiedostoa). Jos kumpi tahansa olemassa olevista on virheellinen, kauppoja ei tehdä.
+
+Edellytys: Tony on lisännyt `kauppa-ajo.service`-yksikköön rivin, joka ajaa `claude_salkku.py --hae-main`
+(lukittu tiedosto, patch erikseen). Ennen sitä salkkua ei ajeta lainkaan.
 
 Viikkokierto: pilvi-Claude avaa PR:n, joka muuttaa vain tiedostoa `jakauma/claude.json`. Kun PR on yhdistetty
 mainiin, seuraava päiväajo (kauppa-ajo.timer klo 09:10 UTC) hakee sen. Jakauma tulee voimaan päätöspäivää

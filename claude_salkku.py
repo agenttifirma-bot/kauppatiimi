@@ -12,7 +12,7 @@ Jakaumatiedosto (jakauma/claude.json, ks. jakauma/README.md):
   rajat.KATEISPUSKURI_MIN (eli kolikoita yhteensa enintaan 0,90).
 
 Saannot (fail closed):
-  - virheellinen tai puuttuva tiedosto, tuntematon kolikko, paino tai summa rajojen ulkopuolella -> ei kauppoja
+  - virheellinen tai puuttuva tiedosto (myos jos valimuisti tai paikallinen kopio on virheellinen), tuntematon kolikko, paino tai summa rajojen ulkopuolella -> ei kauppoja
     (positiot pidetaan), halytys
   - jakauma on voimassa paatospaivaa SEURAAVASTA paivasta (ei tietoa tulevasta); sita ennen positiot pidetaan
   - vanhentunut jakauma (paiva - paatetty > MAX_IKA_PV) -> nykyiset positiot pidetaan, ei uusia ostoja, halytys
@@ -24,7 +24,8 @@ Saannot (fail closed):
 Lahde: paikallinen tiedosto (oletus koodihakemiston jakauma/claude.json) ja valinnaisesti --hae-main, joka hakee
 saman tiedoston julkisen repon main-haarasta (raw.githubusercontent.com, ei tunnusta) ja tallentaa kelvollisen
 kopion valimuistiin. Onnistunut haku on maaraava; jos haku epaonnistuu, kaytetaan valimuistin ja paikallisen
-tiedoston kelvollisista uudempaa (paatetty-paivan mukaan).
+tiedoston uudempaa (paatetty-paivan mukaan, tasapelissa paikallinen). Jos jompikumpi olemassa oleva on virheellinen,
+ei kauppoja (fail closed).
 
 Kaytto (koodihakemistosta): python3 claude_salkku.py [--salkku-db P] [--jakauma P] [--hae-main] [--ei-tg]
          python3 claude_salkku.py --tarkista P      (vain tiedoston tarkistus, ei kauppoja eika kantaa)
@@ -188,16 +189,16 @@ def valitse_jakauma(paikallinen, valimuisti=None, hae=False, hakija=None, tanaan
             return j, "main", huom
     ehdokkaat, virheet = [], []
     for lahde, polku in (("valimuisti", valimuisti), ("repo", paikallinen)):
-        if not polku or (lahde == "valimuisti" and not os.path.exists(polku)):
+        if not polku or not os.path.exists(polku):
             continue
         j, v = lue_tiedosto(polku, tanaan)
         if j:
             ehdokkaat.append((j["paatetty"], lahde, j))
         else:
             virheet.append("%s: %s" % (lahde, v))
-    if not ehdokkaat:
+    if virheet or not ehdokkaat:   # fail closed: mikaan olemassa oleva lahde ei saa olla virheellinen
         return None, "-", huom + (virheet or ["jakaumaa ei ole"])
-    ehdokkaat.sort(key=lambda x: (x[0], x[1] == "valimuisti"))
+    ehdokkaat.sort(key=lambda x: (x[0], x[1] == "repo"))   # tasapelissa koodihakemiston (Tonyn kayttoonottama) tiedosto
     _p, lahde, j = ehdokkaat[-1]
     return j, lahde, huom + virheet
 
@@ -265,6 +266,10 @@ def paivan_ehdotus(con, markkina, paiva, jakauma, universumi):
     if nyky is None:
         return tavoite, "ok", huom
     pk = poikkeama(nyky, rajattu)
+    ulkona = sorted(s for s, w in nyky.items() if w > 0 and s not in universumi)
+    if ulkona:   # universumista pudonnut omistus myydaan kuten flash/pro-salkuissa (kynnys ei pida sita)
+        huom.append("universumin ulkopuolinen omistus %s: tasapainotus" % ", ".join(ulkona))
+        return tavoite, "ok", huom
     if pk <= KYNNYS:
         huom.append("poikkeama %.1f %%-yks <= kynnys %.0f: ei kauppoja" % (pk * 100, KYNNYS * 100))
         return nyky, "kynnys", huom
