@@ -1,5 +1,6 @@
 """Suorituskykymittarit ja vertailusalkku (osta ja pida)."""
 import math
+import os
 import statistics
 from datetime import date, datetime, timedelta, timezone
 
@@ -125,3 +126,36 @@ def vertailurivi(salkun_tuotto, passiivinen, paivia=None):
     if paivia is not None:
         teksti += " (%d pv%s)" % (paivia, ", alle portin 1 aikarajan" if paivia < PORTTI1_PV else "")
     return teksti
+
+
+# --- EUR-mittari (A1369 kohta 6). Oletus pois: KAUPPA_EUR_MITTARI=1 kytkee paalle. ---
+EUR_SYMBOLI = "EURUSDT"            # Binance spot: hinta = montako USDT:ta yksi euro maksaa
+EUR_YMPARISTO = "KAUPPA_EUR_MITTARI"
+
+
+def eur_paalla(env=None):
+    """True vain, kun ymparistomuuttuja on nimenomaan paalla (1/true/kylla/on). Oletus pois."""
+    env = os.environ if env is None else env
+    return str(env.get(EUR_YMPARISTO, "")).strip().lower() in ("1", "true", "kylla", "on")
+
+
+def eur_kurssit(con, alku, loppu):
+    """{date: (open, close)} EURUSDT-paivakynttilat kannasta con (hinnat-taulu) alku..loppu. Ei verkkoa."""
+    ms = lambda p: int(datetime(p.year, p.month, p.day, tzinfo=timezone.utc).timestamp() * 1000)
+    return {datetime.fromtimestamp(ts / 1000, timezone.utc).date(): (o, c) for ts, o, c in con.execute(
+        "SELECT ts, open, close FROM hinnat WHERE symbol=? AND ts>=? AND ts<=?", (EUR_SYMBOLI, ms(alku), ms(loppu)))}
+
+
+def usdt_eur(usdt, eurusdt):
+    """USDT-maara euroina: usdt / EURUSDT (= usdt * EUR/USDT). Puuttuva tai kelvoton kurssi -> None, ei nollaa."""
+    if eurusdt is None or not math.isfinite(eurusdt) or eurusdt <= 0:
+        return None
+    return usdt / eurusdt
+
+
+def tuotto_eur(alku_usdt, alku_kurssi, loppu_usdt, loppu_kurssi):
+    """Tuotto euroina, kun alku- ja loppuarvo muunnetaan kumpikin oman hetkensa kurssilla. None jos kurssi puuttuu."""
+    a, b = usdt_eur(alku_usdt, alku_kurssi), usdt_eur(loppu_usdt, loppu_kurssi)
+    if a is None or b is None or a <= 0:
+        return None
+    return b / a - 1

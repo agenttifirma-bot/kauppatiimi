@@ -42,6 +42,14 @@ at most 6 lines: value and change (EUR and %), trades and costs, max drawdown so
 monthly purchase (`mittarit.passiiviset`), and one sentence on what the agent did. `--viikko` adds the weekly summary
 (who is ahead, worst day, how often the daily trade limit was hit). Tests: `test_salkkuraportti.py`.
 
+EUR metric (off by default): the portfolio is valued in USDT; the default labels print `€` but the amounts are USDT.
+With `KAUPPA_EUR_MITTARI=1` the USDT amounts are labelled `USDT` and the report adds the value and return in EUR
+(EURUSDT daily candle: closing value at the same day's close, starting capital at the start day's open), and the weekly
+summary adds weekly and cumulative return in both USDT and EUR. A missing rate prints `EUR-kurssi puuttuu`, never zero.
+Rates come from `python3 historia_lataus.py --eur` (same public Binance archive, separate database `KAUPPA_EUR_DB`,
+default `/srv/kauppa/data/eurkurssi.db`; not `historia.db`, whose symbols form the backtest universe).
+Tests: `test_eur_mittari.py`.
+
 ## Mirror portfolio (peili)
 
 `python3 peili.py [--hae-korko] [--ei-tg]` simulates, on paper only, a portfolio with the same weights as the owner's real one
