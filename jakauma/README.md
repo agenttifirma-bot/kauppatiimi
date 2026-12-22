@@ -62,7 +62,7 @@ Edellytys: Tony on lisännyt `kauppa-ajo.service`-yksikköön rivin, joka ajaa `
 (lukittu tiedosto, patch erikseen). Ennen sitä salkkua ei ajeta lainkaan.
 
 Viikkokierto: pilvi-Claude avaa PR:n, joka muuttaa vain tiedostoa `jakauma/claude.json`. Kun PR on yhdistetty
-mainiin, seuraava päiväajo (kauppa-ajo.timer klo 09:10 UTC) hakee sen. Jakauma tulee voimaan päätöspäivää
+mainiin, seuraava päiväajo (kauppa-ajo.timer klo 9.10 Suomen aikaa; talvella 7.10 UTC, kesällä 6.10 UTC) hakee sen. Jakauma tulee voimaan päätöspäivää
 seuraavana päivänä. Kun PR yhdistetään yli 9 päivän välein, salkku jäätyy ja Telegramiin tulee hälytys.
 
 ## Raportit

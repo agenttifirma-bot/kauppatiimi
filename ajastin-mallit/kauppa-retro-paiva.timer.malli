@@ -2,7 +2,7 @@
 Description=Kauppatiimi: illan paivaretro joka paiva
 
 [Timer]
-# UTC. Paivan salkkuajo on 09:10, joten 22:10 nakee paivan kaupat ja arvot.
+# Ilman aikavyohykettae OnCalendar tulkitaan kontin paikallisajassa (Suomen aika). Paivan salkkuajo on 09:10 samassa ajassa, joten 22:10 nakee paivan kaupat ja arvot.
 OnCalendar=*-*-* 22:10:00
 Persistent=true
 RandomizedDelaySec=120
