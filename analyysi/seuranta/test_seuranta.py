@@ -423,3 +423,67 @@ class Peiliosio(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def claude_kanta(hakemisto, alku_i, paivia, arvo=lambda i: 10000.0):
+    c = sqlite3.connect("%s/%s.db" % (hakemisto, s.CLAUDE))
+    c.execute("create table tila (avain text primary key, arvo text not null)")
+    c.execute("insert into tila values ('alkupaoma','10000.0')")
+    c.execute("create table arvot (paiva text primary key, arvo real, kateinen real, positiot_arvo real)")
+    for i in range(alku_i, paivia):
+        c.execute("insert into arvot values (?,?,?,?)", ((ALKU + timedelta(days=i)).isoformat(), arvo(i), arvo(i), 0.0))
+    c.commit()
+    c.close()
+
+
+class ClaudeOsio(unittest.TestCase):
+    def test_puuttuva_kanta_yksi_rivi(self):
+        with tempfile.TemporaryDirectory() as d:
+            rakenna(d, 20)
+            rivit = s.claude_osio(d, ALKU + timedelta(days=19))
+            self.assertEqual(len(rivit), 1)
+            self.assertIn("ei vielä ajettu", rivit[0])
+
+    def test_sama_jakso_clauden_alusta_usdt_eur_ja_pudotus(self):
+        with tempfile.TemporaryDirectory() as d:
+            # flash ja pro alusta 10000 -> paiva 9: 11000 (ennen clauden alkua), sen jalkeen 11000 * (1 + 0,01 * (i - 10))
+            rakenna(d, 20, salkku=lambda i: 10000.0 if i < 10 else 11000.0 * (1 + 0.01 * (i - 10)))
+            claude_kanta(d, 10, 20, arvo=lambda i: 9000.0 if i == 12 else 10500.0)
+            e = sqlite3.connect(d + "/eurkurssi.db")
+            e.execute("create table hinnat (symbol text, ts integer, open real, close real)")
+            for i in range(20):
+                p = ALKU + timedelta(days=i)
+                e.execute("insert into hinnat values ('EURUSDT',?,?,?)", (s.ms(p), 1.0, 1.05 if i == 19 else 1.0))
+            e.commit()
+            e.close()
+            rivit = s.claude_osio(d, ALKU + timedelta(days=19))
+            teksti = "\n".join(rivit)
+            self.assertIn("%s .. %s, päiviä 10" % (ALKU + timedelta(days=10), ALKU + timedelta(days=19)), rivit[0])
+            claude = next(r for r in rivit if r.strip().startswith("claude"))
+            flash = next(r for r in rivit if r.strip().startswith("flash"))
+            # claude: lahto alkupaoma 10000 -> 10500 = +5 %; EUR: 10500/1,05 / 10000 - 1 = 0 %; pudotus 9000/10500
+            self.assertIn("+5.00 %", claude)
+            self.assertIn("+0.00 %", claude)
+            self.assertIn("%.2f%%" % ((1 - 9000 / 10500) * 100), claude)
+            # flash: lahto = jaksoa edeltavan paivan arvo (11000*... paiva 9 = 10000) -> ei vuoda jakson ulkopuolelta
+            self.assertIn("%+.2f %%" % ((11000 * 1.09 / 10000 - 1) * 100), flash)
+            self.assertIn("BTC osta ja pidä", teksti)
+            self.assertNotIn("eurkurssi.db puuttuu", teksti)
+
+    def test_eur_puuttuu_merkitaan_eika_nollata(self):
+        with tempfile.TemporaryDirectory() as d:
+            rakenna(d, 20)
+            claude_kanta(d, 5, 20)
+            rivit = s.claude_osio(d, ALKU + timedelta(days=19))
+            claude = next(r for r in rivit if r.strip().startswith("claude"))
+            self.assertIn("puuttuu", claude)
+            self.assertIn("eurkurssi.db puuttuu", "\n".join(rivit))
+
+    def test_main_tulostaa_osion(self):
+        with tempfile.TemporaryDirectory() as d:
+            rakenna(d, 20)
+            claude_kanta(d, 5, 20)
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.assertEqual(s.main([d]), 0)
+            self.assertIn("Claude-salkku (paperi", out.getvalue())

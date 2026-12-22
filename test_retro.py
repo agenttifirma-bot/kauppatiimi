@@ -100,6 +100,19 @@ class RetroTesti(unittest.TestCase):
         self.aja(10)
         self.assertEqual(m, [os.path.getmtime(self.a), os.path.getmtime(self.b)])
 
+    def test_claude_lisasalkku_naytetaan_mutta_ei_vertailuun_eika_havaintoihin(self):
+        self.markkina(30); self.salkku(self.a, 30); self.salkku(self.b, 30, 0.002)
+        c = os.path.join(self.d.name, "c.db"); self.salkku(c, 30, 0.003)
+        havainnot = os.path.join(self.d.name, "havainnot.md")
+        t = retro.raportti(self.data, {"flash": self.a, "pro": self.b}, self.alku + timedelta(days=30), None, havainnot,
+                           lisasalkut={"claude": c})
+        self.assertIn("claude:", t)
+        self.assertIn("flash vs pro", t)                 # kahden mallisalkun vertailu sailyy ennallaan
+        with open(havainnot, encoding="utf-8") as f:
+            self.assertNotIn("claude", f.read())
+        self.assertIn("claude: ei viela dataa", retro.raportti(
+            self.data, {"flash": self.a, "pro": self.b}, self.alku + timedelta(days=30), lisasalkut={"claude": c + "x"}))
+
 
 class HavainnotTesti(RetroTesti):
     """doc 67 vaihe 1: havainnot.md (enintaan ~1500 merkkia, vain mittausta)."""
