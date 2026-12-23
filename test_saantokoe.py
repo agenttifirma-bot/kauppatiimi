@@ -1,5 +1,6 @@
 """saantokoe.py: signaali, paatos, idempotenssi, puuttuva hinta, kauppojen syyt, vuototesti, hatajarru, vertailut.
 Synteettinen data; lukuja ei saa tulkita tuotoiksi."""
+import os
 import random
 import unittest
 from datetime import date, datetime, timedelta, timezone
@@ -308,6 +309,59 @@ class OsittainenDataTesti(unittest.TestCase):
         teksti = sk.raportti("b", t, sk.salkun_mittarit(sal))
         self.assertTrue(teksti.startswith("HALYTYS: saanto b ei ole voinut toimia %d paivaan" % sk.KATKO_HALYTYS_PV))
         teksti.encode("ascii")
+
+
+class LukittuParametriTesti(unittest.TestCase):
+    """Esirekisteroinnin kohta 1: 'parametrit kiinteat'. Nama testit kaatuvat, jos vakio tai rajatapaus muuttuu
+    (fable/68, loydos 4: aiemmin '>' -> '>=', KYNNYS 0.05 -> 0.03 ja MIN_HAVAINNOT 190 -> 150 menivat lapi)."""
+
+    def test_vakiot_ovat_esirekisteroinnin_luvut(self):
+        self.assertEqual((sk.KESKIARVO_PV, sk.MIN_HAVAINNOT, sk.KYNNYS, sk.KATKO_HALYTYS_PV), (200, 190, 0.05, 3))
+        polku = os.path.join(os.path.dirname(os.path.abspath(__file__)), "docs", "esirekisterointi-saantokoe-2027.md")
+        with open(polku, encoding="utf-8") as f:
+            teksti = f.read()
+        self.assertRegex(teksti, r"keskiarvo 200 p.iv.., v.hint..n 190 havaintoa ikkunassa, kynnys 5 %-yks")
+        self.assertRegex(teksti, r"kolmeen per.kk.iseen\s+p.iv..n")
+
+    def test_hinta_tasan_keskiarvossa_ei_ole_yli(self):
+        # Esirekisterointi: paalla vain, kun paatoshinta on YLI keskiarvon; c myy "keskiarvossa tai alle".
+        con = markkina({"BTCUSDT": [100.0] * 300})
+        paalla, sulku, ka = sk.signaali(con, "BTCUSDT", DATA_ALKU + timedelta(days=250))
+        self.assertEqual((sulku, ka), (100.0, 100.0))
+        self.assertIs(paalla, False)
+
+    def test_ikkuna_on_tasan_200_paivaa(self):
+        p = DATA_ALKU + timedelta(days=250)          # ikkuna on paivat 50..249
+        ulkona = [100.0] * 300
+        ulkona[49], ulkona[249] = 10000.0, 100.5     # piikki paivaa ennen ikkunaa: ei saa vaikuttaa
+        self.assertIs(sk.signaali(markkina({"BTCUSDT": ulkona}), "BTCUSDT", p)[0], True)
+        sisalla = [100.0] * 300
+        sisalla[50], sisalla[249] = 10000.0, 100.5   # piikki ikkunan ensimmaisena paivana: nostaa keskiarvon
+        self.assertIs(sk.signaali(markkina({"BTCUSDT": sisalla}), "BTCUSDT", p)[0], False)
+
+    def test_vahimmaishavainnot_tasan_190(self):
+        p = DATA_ALKU + timedelta(days=250)
+        con = markkina({"BTCUSDT": [100.0 + i for i in range(300)]})
+        for i in range(60, 70):                      # 10 paivaa pois: 190 havaintoa, signaali lasketaan
+            poista(con, "BTCUSDT", DATA_ALKU + timedelta(days=i))
+        self.assertIs(sk.signaali(con, "BTCUSDT", p)[0], True)
+        poista(con, "BTCUSDT", DATA_ALKU + timedelta(days=70))   # 189 havaintoa: ei signaalia
+        self.assertIsNone(sk.signaali(con, "BTCUSDT", p)[0])
+
+    def test_kynnys_on_viisi_prosenttiyksikkoa(self):
+        tavoite = dict(sk.PAINOT)
+        eka = sorted(tavoite)[0]
+
+        def paatos(ero):
+            nyky = dict(tavoite)
+            nyky[eka] = tavoite[eka] - ero
+            return sk.paata("b", nyky, {}, True)
+
+        self.assertIsNone(paatos(0.04)[0])           # alle kynnyksen: ei kauppaa
+        self.assertIn("ei kauppaa", paatos(0.04)[2])
+        self.assertIsNotNone(paatos(0.06)[0])        # yli kynnyksen: tasapainotus
+        with mock.patch.object(sk.claude_salkku, "poikkeama", return_value=sk.KYNNYS):
+            self.assertIsNone(paatos(0.0)[0])        # tasan kynnyksessa: "yli 5 %-yks" ei tayty
 
 
 class MainTesti(unittest.TestCase):
