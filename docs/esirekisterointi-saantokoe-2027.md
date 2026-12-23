@@ -18,7 +18,8 @@ Kaikki säännöt: päätös edellisen päivän päätöshinnalla, kauppa päiv�
 
 Yhteiset kiinteät arvot: keskiarvo 200 päivää, vähintään 190 havaintoa ikkunassa, kynnys 5 %-yks.
 Sääntö myy aina kolikon, jonka tavoite on 0. Uusi positio avataan heti, kun signaali sen sallii.
-Signaalin muuttuessa vain muuttunutta kolikkoa kaupataan; muut pysyvät nykyisessä osuudessaan.
+Signaalin muuttuessa vain muuttunutta kolikkoa kaupataan; muut pysyvät nykyisessä osuudessaan, paitsi jos sama päivä
+on kuun tarkistuspäivä ja poikkeama ylittää kynnyksen.
 
 ## 2. Valintaperuste (kirjattu etukäteen; EI suurin takautuva tuotto)
 1. Hylkäysrajat (yksikin riittää): signaalin vaatima kauppa myöhästyy yli yhden päivän useammin kuin kerran;
