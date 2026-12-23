@@ -71,6 +71,18 @@ and an alert; an allocation older than 9 days means hold, no new buys and an ale
 5 percentage points from the (risk-clipped) target. `--tarkista FILE` validates a file. The weekly report
 (`analyysi/seuranta/seuranta.py`) compares claude, flash, pro and BTC over the same period. Tests: `test_claude_salkku.py`.
 
+## Rule portfolio experiment 2027 (pre-registered)
+
+`python3 saantokoe.py --saanto a|b|c [--vertailu] [--ei-tg]` runs one of three pre-registered rules on paper, without an LLM,
+on top of the same simulator as the other paper portfolios (`salkku.suorita_paiva`: same risk limits, fees, slippage and
+emergency brake): (a) BTC when yesterday's close is above its 200-day average, otherwise cash; (b) fixed target weights,
+checked once a month, traded only when a weight drifts more than 5 percentage points; (c) b, but a coin goes to cash while
+it is at or below its 200-day average. Parameters are fixed in advance (no search); the weights are a marked placeholder.
+The daily run is idempotent (a day already run is skipped), a missing price never causes a trade, and every trade is stored
+with a one-sentence reason (`kauppa_syy`). `--vertailu` adds BTC buy and hold, BTC monthly purchase and cash from the same
+start day. The pre-registration, selection criteria (not past return) and the review rhythm are in
+`docs/esirekisterointi-saantokoe-2027.md`. Tests (synthetic data, including a look-ahead test): `test_saantokoe.py`.
+
 ## Tests
 
 ```

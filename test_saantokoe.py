@@ -1,0 +1,252 @@
+"""saantokoe.py: signaali, paatos, idempotenssi, puuttuva hinta, kauppojen syyt, vuototesti, hatajarru, vertailut.
+Synteettinen data; lukuja ei saa tulkita tuotoiksi."""
+import random
+import unittest
+from datetime import date, datetime, timedelta, timezone
+from unittest import mock
+
+import db
+import rajat
+import saantokoe as sk
+import salkku
+
+DATA_ALKU = date(2026, 1, 1)
+KOE_ALKU = date(2026, 9, 1)          # 243 pv historiaa ennen koetta
+AJETTU = "2030-01-01T00:00:00+00:00"
+
+
+def ms(p):
+    return int(datetime(p.year, p.month, p.day, tzinfo=timezone.utc).timestamp() * 1000)
+
+
+def markkina(sarjat):
+    """sarjat: {symbol: [sulku, ...]} alkaen DATA_ALKU. Avaus = edellinen sulku."""
+    con = db.avaa(":memory:")
+    for s, lista in sarjat.items():
+        rivit, ed = [], lista[0]
+        for i, c in enumerate(lista):
+            rivit.append((ms(DATA_ALKU + timedelta(days=i)), ed, max(ed, c) * 1.01, min(ed, c) * 0.99, c, 1, 1, 1))
+            ed = c
+        db.lisaa_hinnat(con, s, rivit)
+    return con
+
+
+def kulku(siemen, n=420, alku=100.0, sigma=0.03):
+    r = random.Random(siemen)
+    x, ulos = alku, []
+    for _ in range(n):
+        x *= 1 + r.gauss(0.0005, sigma)
+        ulos.append(x)
+    return ulos
+
+
+def paiva_i(p):
+    return (p - DATA_ALKU).days
+
+
+def kopio(con):
+    uusi = db.avaa(":memory:")
+    uusi.executemany("INSERT INTO hinnat VALUES (?,?,?,?,?,?,?,?,?)", con.execute("SELECT * FROM hinnat").fetchall())
+    return uusi
+
+
+def poista(con, symbol, p):
+    con.execute("DELETE FROM hinnat WHERE symbol=? AND ts=?", (symbol, ms(p)))
+
+
+def ajo(con, saanto, loppu, alku=KOE_ALKU):
+    sal = sk.avaa(":memory:", saanto)
+    return sal, sk.aja(sal, con, saanto, alku, loppu, AJETTU)
+
+
+def kaupat(sal, ennen=None):
+    q = "SELECT paiva, symbol, puoli, maara, hinta FROM kaupat"
+    rivit = sal.execute(q + " ORDER BY id").fetchall()
+    return [r for r in rivit if ennen is None or r[0] < ennen.isoformat()]
+
+
+class SignaaliTesti(unittest.TestCase):
+    def test_nouseva_paalla_laskeva_pois(self):
+        con = markkina({"BTCUSDT": [100 + i for i in range(300)], "ETHUSDT": [400 - i for i in range(300)]})
+        p = DATA_ALKU + timedelta(days=250)
+        self.assertTrue(sk.signaali(con, "BTCUSDT", p)[0])
+        self.assertFalse(sk.signaali(con, "ETHUSDT", p)[0])
+
+    def test_liian_vahan_historiaa_ei_signaalia(self):
+        con = markkina({"BTCUSDT": [100 + i for i in range(150)]})
+        self.assertIsNone(sk.signaali(con, "BTCUSDT", DATA_ALKU + timedelta(days=149))[0])
+
+    def test_edellisen_paivan_sulku_puuttuu_ei_signaalia(self):
+        con = markkina({"BTCUSDT": [100 + i for i in range(300)]})
+        p = DATA_ALKU + timedelta(days=250)
+        poista(con, "BTCUSDT", p - timedelta(days=1))
+        self.assertIsNone(sk.signaali(con, "BTCUSDT", p)[0])
+
+    def test_signaali_ei_nae_paivaa_d(self):
+        con = markkina({"BTCUSDT": [100 + i for i in range(300)]})
+        p = DATA_ALKU + timedelta(days=250)
+        ennen = sk.signaali(con, "BTCUSDT", p)
+        con.execute("UPDATE hinnat SET close=close*100 WHERE ts>=?", (ms(p),))
+        self.assertEqual(sk.signaali(con, "BTCUSDT", p), ennen)
+
+
+class PaatosTesti(unittest.TestCase):
+    def sig(self, btc, eth=True):
+        return {"BTCUSDT": (btc, 110.0, 100.0), "ETHUSDT": (eth, 110.0, 100.0)}
+
+    def test_a_ostaa_ja_myy_signaalin_mukaan(self):
+        t, syyt, _ = sk.paata("a", {}, self.sig(True), False)
+        self.assertAlmostEqual(t["BTCUSDT"], rajat.MAX_POSITIO)      # riskivahti rajaa
+        self.assertIn("ostaa BTCUSDT", syyt["BTCUSDT"])
+        t, syyt, _ = sk.paata("a", {"BTCUSDT": 0.15}, self.sig(False), False)
+        self.assertEqual(t, {})
+        self.assertIn("myy BTCUSDT", syyt["BTCUSDT"])
+        self.assertIsNone(sk.paata("a", {"BTCUSDT": 0.15}, self.sig(True), True)[0])
+
+    def test_b_vain_kuukausitarkistuksessa_ja_yli_kynnyksen(self):
+        nyky = {"BTCUSDT": 0.22, "ETHUSDT": 0.15}
+        self.assertIsNone(sk.paata("b", nyky, {}, False)[0])
+        self.assertIsNotNone(sk.paata("b", nyky, {}, True)[0])
+        self.assertIsNone(sk.paata("b", {"BTCUSDT": 0.18, "ETHUSDT": 0.15}, {}, True)[0])
+
+    def test_c_myy_kolikon_keskiarvon_alla_heti(self):
+        t, syyt, _ = sk.paata("c", {"BTCUSDT": 0.15, "ETHUSDT": 0.15}, self.sig(True, False), False)
+        self.assertNotIn("ETHUSDT", t)
+        self.assertIn("myy ETHUSDT", syyt["ETHUSDT"])
+
+    def test_signaalin_muutos_ei_koske_muihin_kolikoihin(self):
+        t, syyt, _ = sk.paata("c", {"BTCUSDT": 0.12, "ETHUSDT": 0.15}, self.sig(True, False), False)
+        self.assertEqual(t, {"BTCUSDT": 0.12})
+        self.assertEqual(set(syyt), {"ETHUSDT"})
+
+    def test_puuttuva_signaali_ei_kauppaa(self):
+        self.assertIsNone(sk.paata("a", {}, self.sig(None), True)[0])
+        self.assertIsNone(sk.paata("c", {}, self.sig(True, None), True)[0])
+
+
+class PaivaajoTesti(unittest.TestCase):
+    def setUp(self):
+        self.con = markkina({"BTCUSDT": kulku(1), "ETHUSDT": kulku(2)})
+        self.loppu = DATA_ALKU + timedelta(days=419)
+
+    def test_kaksoisajo_ei_tee_mitaan(self):
+        for saanto in sk.SAANNOT:
+            sal, eka = ajo(self.con, saanto, self.loppu)
+            n = len(kaupat(sal))
+            toka = sk.aja(sal, self.con, saanto, KOE_ALKU, self.loppu, AJETTU)
+            self.assertEqual(toka, [])
+            self.assertEqual(len(kaupat(sal)), n)
+            self.assertTrue(eka)
+
+    def test_jokaisella_kaupalla_syy_yhtena_lauseena(self):
+        for saanto in sk.SAANNOT:
+            sal, _ = ajo(self.con, saanto, self.loppu)
+            k = sal.execute("SELECT paiva, symbol, puoli FROM kaupat").fetchall()
+            self.assertTrue(k, saanto)
+            syyt = dict(((p, s, pu), y) for p, s, pu, y in sal.execute("SELECT * FROM kauppa_syy"))
+            for avain in k:
+                self.assertIn(avain, syyt)
+                self.assertTrue(syyt[avain].strip())
+                self.assertNotIn("\n", syyt[avain])
+                self.assertTrue(avain[1] in syyt[avain] or syyt[avain].startswith("hatajarru"), syyt[avain])
+
+    def test_puuttuva_avaushinta_ei_kauppaa_ja_toipuu_seuraavana_paivana(self):
+        sal, _ = ajo(self.con, "b", KOE_ALKU - timedelta(days=1))   # ei viela kaynnissa
+        poista(self.con, "ETHUSDT", KOE_ALKU)
+        t = sk.aja(sal, self.con, "b", KOE_ALKU, KOE_ALKU + timedelta(days=1), AJETTU)
+        self.assertEqual(t[0][1], "odottaa_hintaa")
+        self.assertEqual(t[0][3], [])
+        self.assertEqual(t[1][1], "kauppa")                               # kuukausitarkistus siirtyi seuraavaan paivaan
+        self.assertEqual({k[1] for k in t[1][3]}, {"BTCUSDT", "ETHUSDT"})
+
+    def test_omistetun_hinta_puuttuu_paiva_ohitetaan(self):
+        sal, _ = ajo(self.con, "b", KOE_ALKU)
+        p = KOE_ALKU + timedelta(days=1)
+        poista(self.con, "BTCUSDT", p)
+        n = len(kaupat(sal))
+        t = sk.aja(sal, self.con, "b", KOE_ALKU, p + timedelta(days=1), AJETTU)
+        self.assertEqual([x[1] for x in t], ["ohitettu", "ei_kauppaa"])
+        self.assertEqual(len(kaupat(sal)), n)
+        self.assertEqual(sk.salkun_mittarit(sal)["viivastyneet"], 1)
+
+    def test_vuoto_hinnat_paivasta_t_eivat_muuta_aiempia_kauppoja(self):
+        for saanto in sk.SAANNOT:
+            for siemen in (3, 4, 5):
+                t = KOE_ALKU + timedelta(days=60 + siemen * 17)
+                r = random.Random(siemen)
+                muutettu = kopio(self.con)
+                for s, ts in muutettu.execute("SELECT symbol, ts FROM hinnat WHERE ts>=?", (ms(t),)).fetchall():
+                    k = r.uniform(0.3, 3.0)
+                    muutettu.execute("UPDATE hinnat SET open=open*?, close=close*?, high=high*?, low=low*? "
+                                     "WHERE symbol=? AND ts=?", (k, k, k, k, s, ts))
+                s1, _ = ajo(self.con, saanto, self.loppu)
+                s2, _ = ajo(muutettu, saanto, self.loppu)
+                self.assertTrue(kaupat(s1, t), saanto)
+                self.assertEqual(kaupat(s1, t), kaupat(s2, t))
+                q = "SELECT * FROM saanto_loki WHERE paiva<? ORDER BY paiva"
+                self.assertEqual(s1.execute(q, (t.isoformat(),)).fetchall(), s2.execute(q, (t.isoformat(),)).fetchall())
+
+    def test_ajettu_myohassa_lasketaan(self):
+        sal = sk.avaa(":memory:", "a")
+        sk.aja(sal, self.con, "a", KOE_ALKU, KOE_ALKU + timedelta(days=4),
+               (KOE_ALKU + timedelta(days=4)).isoformat() + "T09:00:00+00:00")   # ajettu vasta 5. paivana
+        self.assertEqual(sk.salkun_mittarit(sal)["ajettu_myohassa"], 3)
+
+    def test_kanta_kuuluu_yhdelle_saannolle(self):
+        import os
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            polku = os.path.join(d, "s.db")
+            sk.avaa(polku, "a").close()
+            with self.assertRaises(sk.Saantovirhe):
+                sk.avaa(polku, "b")
+
+
+class HatajarruTesti(unittest.TestCase):
+    def test_jarru_lukitsee_kateiseen_ja_nollaus_lukitsee_uudelleen(self):
+        # nousu (signaali paalle), sitten romahdus 95 %, sitten toipuminen: sijoitettu osuus 30 % riittaa jarruun
+        btc = [100 + i for i in range(260)] + [360 * 0.05] * 10 + [360 * 0.05 * (1.02 ** i) for i in range(150)]
+        con = markkina({"BTCUSDT": btc, "ETHUSDT": list(btc)})
+        sal = sk.avaa(":memory:", "b")
+        t = sk.aja(sal, con, "b", DATA_ALKU + timedelta(days=255), DATA_ALKU + timedelta(days=300), AJETTU)
+        tilat = [x[1] for x in t]
+        self.assertIn("jarru", tilat)
+        eka = tilat.index("jarru")
+        self.assertTrue(all(x == "jarru" for x in tilat[eka:]))
+        self.assertEqual(salkku.positiot(sal), {})
+        salkku.nollaa_jarru(sal)              # omistajan nollaus ei riita: pudotus mitataan yha koko historian huipusta
+        t = sk.aja(sal, con, "b", DATA_ALKU, DATA_ALKU + timedelta(days=330), AJETTU)
+        self.assertEqual(salkku.positiot(sal), {})
+        self.assertEqual(salkku._hae(sal, "jarru"), "1")
+
+
+class VertailuTesti(unittest.TestCase):
+    def test_vertailut_samasta_alkupaivasta(self):
+        con = markkina({"BTCUSDT": kulku(7)})
+        loppu = KOE_ALKU + timedelta(days=150)
+        v = sk.vertailut(con, KOE_ALKU, loppu)
+        self.assertEqual(v["BTC osta ja pida"]["kaupat"], 1)
+        self.assertEqual(v["BTC kuukausiosto"]["kaupat"], 5)           # syys-tammi
+        self.assertEqual(v["pelkka kateinen"]["tuotto"], 0.0)
+        hinta = dict(con.execute("SELECT ts, close FROM hinnat WHERE symbol='BTCUSDT'").fetchall())
+        bh = hinta[ms(loppu)] / hinta[ms(KOE_ALKU) - sk.PV]           # avaus = edellinen sulku
+        self.assertAlmostEqual(v["BTC osta ja pida"]["tuotto"] + 1, bh, delta=bh * 0.005)
+
+    def test_raportti_ja_mittarit(self):
+        con = markkina({"BTCUSDT": kulku(1), "ETHUSDT": kulku(2)})
+        sal, t = ajo(con, "c", KOE_ALKU + timedelta(days=60))
+        m = sk.salkun_mittarit(sal)
+        teksti = sk.raportti("c", t, m, sk.vertailut(con, KOE_ALKU, KOE_ALKU + timedelta(days=60)))
+        self.assertIn("Saantosalkku c", teksti)
+        self.assertIn("Vertailu BTC osta ja pida", teksti)
+        teksti.encode("ascii")
+
+
+class MainTesti(unittest.TestCase):
+    def test_kill_switch(self):
+        with mock.patch("os.path.exists", return_value=True):
+            self.assertEqual(sk.main(["--saanto", "a", "--ei-tg"]), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
