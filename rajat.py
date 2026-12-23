@@ -25,7 +25,7 @@ MAX_LLM_KUTSUJA_PAIVA = 6      # per salkku (analyytikko + kriitikko = 2/pv norm
 LLM_MAX_TOKENS = 16000
 LLM_AIKAKATKAISU = 120
 
-# Vertailusalkku = Tonyn nykyinen salkku osta-ja-pida (Binance spot 15.10.2026: ~79 % USDC = kateinen, ~21 % BNB).
+# Vertailusalkku: kiintea paperipaino osta-ja-pida, loput kateisena.
 VERTAILU_PAINOT = {"BNBUSDT": 0.21}
 
 # --- K6 (rehellinen backtest) ---

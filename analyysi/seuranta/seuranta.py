@@ -367,7 +367,7 @@ def peili_osio(hakemisto, loppu):
     except Exception as e:   # erillinen osio: muu raportti tulostuu silti
         return ["Peilisalkku: ei saatavilla (%s)" % type(e).__name__]
     viikko_alku = (loppu - timedelta(days=VIIKKO_PV - 1)).isoformat()
-    rivit = ["Peilisalkku (paperi, Tonyn osuudet USDC 77 / BNB 16 / SOL 6 / BTC 1 %%), %s .. %s, p\u00e4ivi\u00e4 %d" % (
+    rivit = ["Peilisalkku (paperi, osuudet USDC 77 / BNB 16 / SOL 6 / BTC 1 %%), %s .. %s, p\u00e4ivi\u00e4 %d" % (
         peili.ALKU, loppu, len(t["a"]["arvot"]) - 1),
         "  %-14s %10s %10s %10s %8s %8s %10s" % ("tapa", "tuotto", "viikko", "pudotus", "kaupat", "viikolla", "kulut")]
     for avain, _n, _h, _k in peili.VERTAILUT:

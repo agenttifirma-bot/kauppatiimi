@@ -64,7 +64,7 @@ class RetroTesti(unittest.TestCase):
         self.markkina(10); self.salkku(self.a, 10); self.salkku(self.b, 10, 0.002)
         t = self.aja(10)
         self.assertIn("flash:", t); self.assertIn("pro:", t); self.assertIn("BTC:", t)
-        self.assertIn("vertailu (Tonyn jako)", t)
+        self.assertIn("vertailu (kiintea jako)", t)
         self.assertIn("ei johtopaatoksia", t)
 
     def test_pitka_historia_ero_mutta_varoitus(self):
