@@ -1,6 +1,8 @@
 """Paatoksen syy: nelja tapausta, jotka taulu paatokset tallentaa samalla tavalla, erottuvat taulussa paatos_syy."""
+import io
 import unittest
 from datetime import timedelta
+from unittest import mock
 
 import config
 import llm
@@ -14,13 +16,15 @@ PAINOT = '{"paino": {"BTCUSDT": 0.1}, "perustelu": "x", "luottamus": "matala"}'
 
 class PaatosSyyTesti(unittest.TestCase):
     def setUp(self):
+        # mock.patch palauttaa alkuperaisen config.SYMBOLIT-arvon itse, eika vuoda muihin testeihin.
+        p = mock.patch.object(config, "SYMBOLIT", SYM)
+        p.start()
+        self.addCleanup(p.stop)
+        self._uusi_kanta()
+
+    def _uusi_kanta(self):
         self.mk = luo_kanta(SYM, paivia=140, loppu_ms=D_MS + PV)
         self.sal = salkku.avaa(":memory:")
-        self._s = config.SYMBOLIT
-        config.SYMBOLIT = SYM
-
-    def tearDown(self):
-        config.SYMBOLIT = self._s
 
     def aja(self, vastaukset):
         t = paiva.aja_paiva(D, "m", self.mk, self.sal, ENV, valemalli(vastaukset))
@@ -38,7 +42,7 @@ class PaatosSyyTesti(unittest.TestCase):
         }
         vanhat = set()
         for odotettu, vastaukset in tapaukset.items():
-            self.setUp()
+            self._uusi_kanta()
             syy, vanha, t = self.aja(vastaukset)
             self.assertEqual(syy, odotettu)
             self.assertEqual(t["sim"]["kaupat"], [])
@@ -76,6 +80,29 @@ class PaatosSyyTesti(unittest.TestCase):
     def test_puhdas_funktio(self):
         self.assertEqual(paiva.paatoksen_syy({"virhe": None, "analyytikko": {"paino": {}}, "kriitikko": {"paatos": "pienenna"}}, {"BTCUSDT": 0.0}), paiva.SYY_KATEINEN)
         self.assertEqual(paiva.paatoksen_syy({"virhe": "tyhja universumi"}, None), paiva.SYY_ESTETTY)
+        self.assertEqual(paiva.paatoksen_syy({"virhe": "paivan LLM-kutsukatto"}, None), paiva.SYY_ESTETTY)
+
+    def test_tunnistamaton_virhe_ei_ole_estetty(self):
+        # Tarkastajan loydos: muu kuin kutsukatto tai tyhja universumi ei saa piiloutua estoksi terveystarkistukselta.
+        for virhe in ("ZeroDivisionError: division by zero", "URLError: timeout", "LLMVirhe-alkuinen mutta syy puuttuu"):
+            self.assertEqual(paiva.paatoksen_syy({"virhe": virhe, "syy": None}, None), paiva.SYY_TUNTEMATON, virhe)
+        self.assertEqual(paiva.paatoksen_syy({"virhe": None, "analyytikko": {"x": 1}, "kriitikko": None}, None), paiva.SYY_TUNTEMATON)
+
+    def test_luokittelu_perustuu_poikkeustyyppiin_eika_virhetekstiin(self):
+        # Syy tulee LLM_SYYT-kartoituksesta (type(e).__name__); virheteksti voi olla mita tahansa.
+        self.assertEqual(paiva.paatoksen_syy({"virhe": "jotain muuta", "syy": paiva.LLM_SYYT["LLMVirhe"]}, None), paiva.SYY_LLM_VIRHE)
+        self.assertEqual(paiva.paatoksen_syy({"virhe": "jotain muuta", "syy": paiva.LLM_SYYT["Vastausvirhe"]}, None), paiva.SYY_VASTAUSVIRHE)
+
+
+class SymbolitPalautuuTesti(unittest.TestCase):
+    """Tarkastajan loydos: aiempi setUp silmukassa jatti config.SYMBOLIT-arvoksi SYM:n."""
+
+    def test_symbolit_palautuu_testiluokan_jalkeen(self):
+        alkup = config.SYMBOLIT
+        tulos = unittest.TextTestRunner(stream=io.StringIO(), verbosity=0).run(
+            unittest.defaultTestLoader.loadTestsFromTestCase(PaatosSyyTesti))
+        self.assertTrue(tulos.wasSuccessful())
+        self.assertIs(config.SYMBOLIT, alkup)
 
 
 if __name__ == "__main__":

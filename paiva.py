@@ -87,18 +87,26 @@ SYY_EN_TIEDA = "en_tieda"                # analyytikko vastasi en_tieda: ei kaup
 SYY_KRIITIKKO_HYLKASI = "kriitikko_hylkasi"   # kriitikko hylkasi ehdotuksen: ei kauppoja, omistukset sailyvat
 SYY_LLM_VIRHE = "llm_virhe"              # kutsu epaonnistui (verkko, HTTP, tyhja vastaus)
 SYY_VASTAUSVIRHE = "vastausvirhe"        # vastaus ei ollut kelvollista JSONia
-SYY_ESTETTY = "estetty"                  # mallia ei kutsuttu: kutsukatto tai tyhja universumi
+SYY_ESTETTY = "estetty"                  # mallia ei kutsuttu: kutsukatto tai tyhja universumi (ei muuta)
+SYY_TUNTEMATON = "tuntematon"            # mikaan ylla oleva ei tasmaa: oikea vika, terveystarkistuksen pitaa halyttaa
+
+VIRHE_TYHJA_UNIVERSUMI = "tyhja universumi"
+VIRHE_KUTSUKATTO = "paivan LLM-kutsukatto"
+# Syy luetaan poikkeustyypista: aja_paiva asettaa tulos["syy"] LLM_SYYT-kartoituksella (type(e).__name__), ei virhetekstista.
+_LLM_SYY_PAATOS = {LLM_SYYT["LLMVirhe"]: SYY_LLM_VIRHE, LLM_SYYT["Vastausvirhe"]: SYY_VASTAUSVIRHE}
+_ESTO_VIRHEET = (VIRHE_TYHJA_UNIVERSUMI, VIRHE_KUTSUKATTO)
 
 
 def paatoksen_syy(tulos, ehdotus):
-    """Paattelee syyn aja_paiva:n tuloksesta ja mallivaiheen ehdotuksesta (ennen suodattimia). Puhdas funktio."""
-    virhe = tulos.get("virhe") or ""
-    if virhe.startswith("LLMVirhe"):
-        return SYY_LLM_VIRHE
-    if virhe.startswith("Vastausvirhe"):
-        return SYY_VASTAUSVIRHE
+    """Paattelee syyn aja_paiva:n tuloksesta ja mallivaiheen ehdotuksesta (ennen suodattimia). Puhdas funktio.
+    Tunnistamaton virhe tai tila on SYY_TUNTEMATON, ei koskaan SYY_ESTETTY: oikea vika ei saa piiloutua estoksi."""
+    virhe = tulos.get("virhe")
     if virhe:
-        return SYY_ESTETTY
+        if tulos.get("syy") in _LLM_SYY_PAATOS:
+            return _LLM_SYY_PAATOS[tulos["syy"]]
+        if virhe in _ESTO_VIRHEET:
+            return SYY_ESTETTY
+        return SYY_TUNTEMATON
     a, k = tulos.get("analyytikko"), tulos.get("kriitikko")
     if a and a.get("en_tieda"):
         return SYY_EN_TIEDA
@@ -106,11 +114,13 @@ def paatoksen_syy(tulos, ehdotus):
         return SYY_KRIITIKKO_HYLKASI
     if isinstance(ehdotus, dict):
         return SYY_PAINOT if any(w > 0 for w in ehdotus.values()) else SYY_KATEINEN
-    return SYY_ESTETTY
+    return SYY_TUNTEMATON
 
 
 def _kirjaa_syy(sal, paiva, syy):
-    """Vain kirjaus: ei koskaan kaada ajoa eika vaikuta kauppoihin."""
+    """Vain kirjaus: ei koskaan kaada ajoa eika vaikuta kauppoihin.
+    commit() on turvallinen: aja_paiva kutsuu taman vasta salkku.suorita_paiva:n jalkeen, joka tallentaa kaupat omassa
+    `with con:` -transaktiossaan (commit tai rollback), ja _kirjaa_kutsu/_aseta committaavat heti. Avointa transaktiota ei ole."""
     try:
         sal.execute("CREATE TABLE IF NOT EXISTS paatos_syy (paiva TEXT PRIMARY KEY, syy TEXT NOT NULL)")
         sal.execute("INSERT OR REPLACE INTO paatos_syy VALUES (?,?)", (paiva.isoformat(), syy))
@@ -128,12 +138,12 @@ def aja_paiva(paiva, malli, markkina, sal, env, hae_llm=None, malli_avain=None):
     teksti, tiedot = taulukko.rakenna(markkina, paiva)
     sallitut = set(tiedot)
     if not sallitut:
-        tulos["virhe"] = "tyhja universumi"
+        tulos["virhe"] = VIRHE_TYHJA_UNIVERSUMI
     ehdotus = None
     omistukset = omistukset_teksti(sal, markkina, paiva)
     if not tulos["virhe"]:
         if _kutsut_tanaan(sal, paiva) + 2 > rajat.MAX_LLM_KUTSUJA_PAIVA:
-            tulos["virhe"] = "paivan LLM-kutsukatto"
+            tulos["virhe"] = VIRHE_KUTSUKATTO
     if not tulos["virhe"]:
         rooli = "analyytikko"
         try:
