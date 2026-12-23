@@ -2,7 +2,7 @@
 Description=Kauppatiimi: illan paivaretro joka paiva
 
 [Timer]
-# Ilman aikavyohykettae OnCalendar tulkitaan kontin paikallisajassa (Suomen aika). Paivan salkkuajo on 09:10 samassa ajassa, joten 22:10 nakee paivan kaupat ja arvot.
+# Ilman aikavyohykettae OnCalendar tulkitaan sen koneen paikallisajassa, jossa ajastin ajetaan. Tarkista aikavyohyke komennolla timedatectl ennen kayttoonottoa.
 OnCalendar=*-*-* 22:10:00
 Persistent=true
 RandomizedDelaySec=120
