@@ -18,6 +18,10 @@ Toistettavuus ja turvallisuus:
   - puuttuva hinta ei tee kauppaa: jos signaalia tai avaushintaa ei voi laskea, positiot pidetaan; jos omistetun
     kolikon hinta puuttuu, paiva ohitetaan kokonaan (ei kauppaa, ei arvostusta) ja seuraava paiva ajetaan normaalisti
   - kuukausitarkistus siirtyy seuraavaan ajettuun paivaan, jos kuun ensimmainen paiva jai ohi
+  - saanto c, osittainen data: jos vain osalta kolikoista puuttuu signaali tai avaushinta, muiden kolikoiden signaali
+    toteutetaan silti (myynti ei saa jaada odottamaan toisen kolikon dataa); puuttuva kolikko pidetaan ennallaan ja
+    kuukausitarkistus siirtyy
+  - pitka katko: kun saanto ei ole voinut toimia KATKO_HALYTYS_PV perakkaiseen paivaan, raportin alkuun tulee HALYTYS
   - jokaiselle kaupalle kirjataan syy yhtena lauseena (taulu kauppa_syy) ja jokaiselle paivalle tila (saanto_loki)
 
 Kaytto: python3 saantokoe.py --saanto a|b|c [--salkku-db P] [--alku YYYY-MM-DD] [--vertailu] [--ei-tg]
@@ -40,6 +44,7 @@ A_KOLIKKO = "BTCUSDT"
 # PAIKANPITAJA: omistaja paattaa painot (esirekisterointi kohta 7). Loput kateista.
 PAINOT = {"BTCUSDT": 0.15, "ETHUSDT": 0.15}
 ALKU = date(2027, 1, 1)     # PAIKANPITAJA: omistaja paattaa alkupaivan
+KATKO_HALYTYS_PV = 3        # raportti halyttaa, kun saanto ei ole voinut toimia nain moneen perakkaiseen paivaan
 OLETUS_DB = "/srv/kauppa/data/salkku_saanto_%s.db"
 PV = 86400000
 
@@ -80,8 +85,9 @@ def signaali(markkina, symbol, paiva):
     return edellinen > ka, edellinen, ka
 
 
-def tavoite(saanto, signaalit):
-    """Raaka tavoite {symbol: paino} tai None, jos tarvittava signaali puuttuu. signaalit: {symbol: (paalla, sulku, ka)}."""
+def tavoite(saanto, signaalit, puuttuvat=()):
+    """Raaka tavoite {symbol: paino} tai None, jos tarvittava signaali puuttuu. signaalit: {symbol: (paalla, sulku, ka)}.
+    puuttuvat (vain c): kolikot, joiden dataa ei ole; ne jatetaan tavoitteesta pois eivatka esta muiden signaalia."""
     if saanto == "a":
         paalla = signaalit[A_KOLIKKO][0]
         if paalla is None:
@@ -90,9 +96,9 @@ def tavoite(saanto, signaalit):
     if saanto == "b":
         return dict(PAINOT)
     if saanto == "c":
-        if any(signaalit[s][0] is None for s in PAINOT):
+        if any(signaalit[s][0] is None for s in PAINOT if s not in puuttuvat):
             return None
-        return {s: w for s, w in PAINOT.items() if signaalit[s][0]}
+        return {s: w for s, w in PAINOT.items() if s not in puuttuvat and signaalit[s][0]}
     raise Saantovirhe("tuntematon saanto")
 
 
@@ -103,15 +109,16 @@ def _sig_teksti(signaalit, s):
     return "%s edellinen sulku %.2f %s 200 pv keskiarvon %.2f" % (s, sulku, "yli" if paalla else "ei yli", ka)
 
 
-def paata(saanto, nyky, signaalit, tarkistuspaiva):
+def paata(saanto, nyky, signaalit, tarkistuspaiva, puuttuvat=()):
     """Palauttaa (rajattu tavoite tai None, syyt {symbol: lause}, paivan syy). None = ei kauppoja.
-    nyky: nykyiset painot avaushinnoilla. tarkistuspaiva: kuun ensimmainen ajettu paiva (b ja c)."""
-    raaka = tavoite(saanto, signaalit)
+    nyky: nykyiset painot avaushinnoilla. tarkistuspaiva: kuun ensimmainen ajettu paiva (b ja c).
+    puuttuvat (vain c): kolikot ilman dataa; niita ei kaupata, ja kutsuja antaa tarkistuspaiva=False."""
+    raaka = tavoite(saanto, signaalit, puuttuvat)
     if raaka is None:
         return None, {}, "signaali puuttuu (hinta puuttuu tai historiaa liian vahan): ei kauppaa, positiot pidetaan"
     rajattu, _h = riskivahti.siisti_ehdotus(raaka, set(raaka))
     syyt = {}
-    for s in sorted(set(nyky) | set(rajattu)):
+    for s in sorted((set(nyky) | set(rajattu)) - set(puuttuvat)):
         if nyky.get(s, 0.0) > 0 and rajattu.get(s, 0.0) == 0.0:
             syyt[s] = "saanto %s myy %s: %s, tavoite 0" % (
                 saanto, s, _sig_teksti(signaalit, s) if s in signaalit else "%s ei kuulu saantoon" % s)
@@ -178,7 +185,13 @@ def aja_paiva(sal, markkina, paiva, saanto, ajettu):
     signaalit = {s: signaali(markkina, s, paiva) for s in kolikot(saanto)}
     nyky = claude_salkku.nykypainot(sal, markkina, paiva)
     avaus_puuttuu = sorted(s for s in kolikot(saanto) if salkku._hinnat(markkina, s, d) is None)
-    if nyky is None or avaus_puuttuu:
+    puuttuvat = set(avaus_puuttuu) | {s for s in kolikot(saanto) if signaalit[s][0] is None}
+    osittain = saanto == "c" and nyky is not None and bool(puuttuvat) and puuttuvat != set(PAINOT)
+    if osittain:   # muiden kolikoiden signaali toteutetaan; puuttuva pidetaan ennallaan, kuukausitarkistus siirtyy
+        ehdotus, syyt, syy = paata(saanto, nyky, signaalit, False, puuttuvat)
+        syy = "osittainen data (%s puuttuu, kuukausitarkistus siirtyy): %s" % (", ".join(sorted(puuttuvat)), syy)
+        tila = "kauppa" if ehdotus is not None else "odottaa_hintaa"
+    elif nyky is None or avaus_puuttuu:
         ehdotus, syyt = None, {}
         syy = "avaushinta puuttuu (%s): ei kauppaa, positiot pidetaan" % (", ".join(avaus_puuttuu) or "salkku")
         tila = "odottaa_hintaa"
@@ -204,7 +217,7 @@ def aja_paiva(sal, markkina, paiva, saanto, ajettu):
     if ehdotus is not None and not sim["kaupat"] and tila != "jarru":
         tila = "ei_kauppaa"
         syy += " (riskivahti tai minimikauppa esti kaupat: %s)" % ("; ".join(sim["huomautukset"])[:200] or "-")
-    if tila != "odottaa_hintaa" and not jarru:
+    if tila != "odottaa_hintaa" and not jarru and not osittain:
         salkku._aseta(sal, "saanto_tarkistus_kk", kk)
     _kirjaa(sal, pstr, saanto, tila, syy, ajettu, sim["kaupat"], syyt)
     return tila, syy, sim["kaupat"]
@@ -249,6 +262,7 @@ def salkun_mittarit(sal):
         elif juoksu:
             katkot.append(juoksu)
             juoksu = 0
+    nykyinen = juoksu          # katko, joka on yha kaynnissa viimeisimpana ajettuna paivana
     if juoksu:
         katkot.append(juoksu)
     for pstr, aj in sal.execute("SELECT paiva, ajettu FROM saanto_loki"):
@@ -260,7 +274,7 @@ def salkun_mittarit(sal):
     return {"loppuarvo": arvot[-1], "tuotto": arvot[-1] / alku - 1, "pudotus": pudotus(arvot), "kaupat": n,
             "kulut": kulut, "viivastyneet": tilat.get("odottaa_hintaa", 0) + tilat.get("ohitettu", 0),
             "katkot": len(katkot), "pitkat_katkot": sum(1 for k in katkot if k > 1), "pisin_katko": max(katkot or [0]),
-            "ajettu_myohassa": myohassa, "tilat": tilat}
+            "ajettu_myohassa": myohassa, "tilat": tilat, "nykyinen_katko": nykyinen}
 
 
 def vertailut(markkina, alku, loppu, alkupaoma=None):
@@ -287,6 +301,9 @@ def raportti(saanto, tulokset, mittari, vertailu=None):
     """Lyhyt ASCII-raportti (Telegram ja loki)."""
     rivit = ["Saantosalkku %s (paperi): arvo %.0f USDT %+.2f %% | suurin pudotus %.2f %% | kaupat %d | kulut %.2f USDT" % (
         saanto, mittari["loppuarvo"], mittari["tuotto"] * 100, mittari["pudotus"] * 100, mittari["kaupat"], mittari["kulut"])]
+    if mittari.get("nykyinen_katko", 0) >= KATKO_HALYTYS_PV:
+        rivit.insert(0, "HALYTYS: saanto %s ei ole voinut toimia %d paivaan (hinta tai signaali puuttuu). Arvo on viimeiselta "
+                     "arvostetulta paivalta. Omistajan paatos tarvitaan." % (saanto, mittari["nykyinen_katko"]))
     for p, tila, syy, kaupat in tulokset[-3:]:
         rivit.append("%s %s: %s" % (p.isoformat(), tila, syy[:200]))
     if not tulokset:

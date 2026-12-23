@@ -254,6 +254,62 @@ class VertailuTesti(unittest.TestCase):
         teksti.encode("ascii")
 
 
+class OsittainenDataTesti(unittest.TestCase):
+    """Saanto c: yhden kolikon puuttuva data ei saa estaa toisen kolikon signaalia (fable/17)."""
+
+    def _markkina(self):
+        btc = [100 + i * 0.5 for i in range(300)] + [250 - (i + 1) * 1.5 for i in range(120)]   # nousu, sitten lasku
+        eth = [300 - i * 0.5 for i in range(420)]                                           # laskee: ei omisteta
+        con = markkina({"BTCUSDT": btc, "ETHUSDT": eth})
+        self.katko = DATA_ALKU + timedelta(days=290)
+        con.execute("DELETE FROM hinnat WHERE symbol='ETHUSDT' AND ts>=?", (ms(self.katko),))
+        return con
+
+    def test_c_myy_btc_vaikka_eth_data_puuttuu(self):
+        con = self._markkina()
+        sal, t = ajo(con, "c", DATA_ALKU + timedelta(days=419))
+        self.assertIn("BTCUSDT", {k[1] for k in kaupat(sal, self.katko)})      # ostettu ennen katkoa
+        myynnit = sal.execute("SELECT paiva FROM kaupat WHERE symbol='BTCUSDT' AND puoli='SELL'").fetchall()
+        self.assertEqual(len(myynnit), 1)
+        self.assertGreaterEqual(myynnit[0][0], self.katko.isoformat())
+        self.assertNotIn("BTCUSDT", salkku.positiot(sal))
+        syy = sal.execute("SELECT syy FROM saanto_loki WHERE paiva=?", (myynnit[0][0],)).fetchone()[0]
+        self.assertTrue(syy.startswith("osittainen data (ETHUSDT puuttuu"))
+        self.assertFalse(any(k[1] == "ETHUSDT" for k in kaupat(sal)))          # puuttuvaa kolikkoa ei kaupata
+
+    def test_osittainen_paiva_ei_kuittaa_kuukausitarkistusta(self):
+        con = self._markkina()
+        sal = sk.avaa(":memory:", "c")
+        sk.aja(sal, con, "c", KOE_ALKU, self.katko - timedelta(days=1), AJETTU)
+        ennen = salkku._hae(sal, "saanto_tarkistus_kk")
+        seuraava_kk = date(self.katko.year + (self.katko.month == 12), self.katko.month % 12 + 1, 1)
+        sk.aja(sal, con, "c", KOE_ALKU, seuraava_kk + timedelta(days=5), AJETTU)
+        self.assertEqual(salkku._hae(sal, "saanto_tarkistus_kk"), ennen)       # tarkistus odottaa taytta dataa
+
+    def test_kaikki_puuttuu_ei_kauppaa(self):
+        con = markkina({"BTCUSDT": [100 + i for i in range(300)], "ETHUSDT": [100 + i for i in range(300)]})
+        p = KOE_ALKU + timedelta(days=10)
+        sal = sk.avaa(":memory:", "c")
+        sk.aja(sal, con, "c", KOE_ALKU, p - timedelta(days=1), AJETTU)
+        n = len(kaupat(sal))
+        signaaliton = (None, None, None)
+        with mock.patch.object(sk, "signaali", return_value=signaaliton):
+            t = sk.aja(sal, con, "c", KOE_ALKU, p, AJETTU)
+        self.assertEqual(t[0][1], "odottaa_hintaa")
+        self.assertEqual(len(kaupat(sal)), n)
+
+    def test_pitka_katko_halyttaa_raportissa(self):
+        con = markkina({"BTCUSDT": [100 + i * 0.5 for i in range(420)], "ETHUSDT": [100 + i * 0.5 for i in range(420)]})
+        katko = KOE_ALKU + timedelta(days=30)
+        con.execute("DELETE FROM hinnat WHERE symbol='ETHUSDT' AND ts>=?", (ms(katko),))   # omistettu kolikko katoaa
+        sal, t = ajo(con, "b", katko + timedelta(days=sk.KATKO_HALYTYS_PV - 2))
+        self.assertNotIn("HALYTYS", sk.raportti("b", t, sk.salkun_mittarit(sal)))           # 2 pv: ei viela
+        t = sk.aja(sal, con, "b", KOE_ALKU, katko + timedelta(days=sk.KATKO_HALYTYS_PV - 1), AJETTU)
+        teksti = sk.raportti("b", t, sk.salkun_mittarit(sal))
+        self.assertTrue(teksti.startswith("HALYTYS: saanto b ei ole voinut toimia %d paivaan" % sk.KATKO_HALYTYS_PV))
+        teksti.encode("ascii")
+
+
 class MainTesti(unittest.TestCase):
     def test_virhe_halyttaa(self):
         with mock.patch("os.path.exists", return_value=False), mock.patch.object(sk, "_laheta") as laheta, \

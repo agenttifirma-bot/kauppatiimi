@@ -20,6 +20,10 @@ Yhteiset kiinteät arvot: keskiarvo 200 päivää, vähintään 190 havaintoa ik
 Sääntö myy aina kolikon, jonka tavoite on 0. Uusi positio avataan heti, kun signaali sen sallii.
 Signaalin muuttuessa vain muuttunutta kolikkoa kaupataan; muut pysyvät nykyisessä osuudessaan, paitsi jos sama päivä
 on kuun tarkistuspäivä ja poikkeama ylittää kynnyksen.
+Säännössä c yhden kolikon puuttuva data (signaali tai avaushinta) ei estä toisen kolikon signaalia: kolikko, jonka data
+on kunnossa, myydään tai ostetaan signaalinsa mukaan, puuttuva kolikko pidetään ennallaan ja kuukausitarkistus siirtyy
+ensimmäiseen päivään, jona kaikkien kolikoiden data on saatavilla. Kun sääntö ei ole voinut toimia kolmeen peräkkäiseen
+päivään, raportti alkaa hälytyksellä.
 
 ## 2. Valintaperuste (kirjattu etukäteen; EI suurin takautuva tuotto)
 1. Hylkäysrajat (yksikin riittää): signaalin vaatima kauppa myöhästyy yli yhden päivän useammin kuin kerran;
