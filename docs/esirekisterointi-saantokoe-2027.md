@@ -18,6 +18,7 @@ Kaikki säännöt: päätös edellisen päivän päätöshinnalla, kauppa päiv�
 
 Yhteiset kiinteät arvot: keskiarvo 200 päivää, vähintään 190 havaintoa ikkunassa, kynnys 5 %-yks.
 Sääntö myy aina kolikon, jonka tavoite on 0. Uusi positio avataan heti, kun signaali sen sallii.
+Signaalin muuttuessa vain muuttunutta kolikkoa kaupataan; muut pysyvät nykyisessä osuudessaan.
 
 ## 2. Valintaperuste (kirjattu etukäteen; EI suurin takautuva tuotto)
 1. Hylkäysrajat (yksikin riittää): signaalin vaatima kauppa myöhästyy yli yhden päivän useammin kuin kerran;
@@ -52,7 +53,8 @@ ja kun säännön oma signaali on päällä; huippu lasketaan uudelleen paluupä
 ## 7. Omistajan päätettävät (paikanpitäjät)
 - **PAIKANPITÄJÄ painot (b, c):** BTC 15 %, ETH 15 %, käteinen 70 %. Mitkä painot?
 - **Rajat:** riskivahti sallii enintään 15 % per kolikko ja 90 % yhteensä. Säännön (a) BTC-osuus on siksi enintään 15 %,
-  eikä "markkinan verran" ole mahdollista nykyisillä rajoilla. Pidetäänkö rajat vai päätetäänkö sääntösalkulle omat?
+  eikä "markkinan verran" ole mahdollista nykyisillä rajoilla. Kauppapäivinä riskivahti leikkaa myös yli 15 %:iin
+  kasvaneet osuudet. Pidetäänkö rajat vai päätetäänkö sääntösalkulle omat?
 - **Alkupäivä:** paikanpitäjä 1.1.2027.
 - **Paluusääntö** hätäjarrun jälkeen (kohta 5): hyväksytäänkö ehdotus?
 - **Muut salkut:** pysäytetäänkö flash-, pro- ja claude-salkut hallitusti, kun sääntösalkku käynnistyy (data säilyy)?
