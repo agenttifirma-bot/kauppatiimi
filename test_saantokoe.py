@@ -313,7 +313,8 @@ class OsittainenDataTesti(unittest.TestCase):
 
 class LukittuParametriTesti(unittest.TestCase):
     """Esirekisteroinnin kohta 1: 'parametrit kiinteat'. Nama testit kaatuvat, jos vakio tai rajatapaus muuttuu
-    (fable/68, loydos 4: aiemmin '>' -> '>=', KYNNYS 0.05 -> 0.03 ja MIN_HAVAINNOT 190 -> 150 menivat lapi)."""
+    (fable/68, loydos 4: aiemmin '>' -> '>=', KYNNYS 0.05 -> 0.03 ja MIN_HAVAINNOT 190 -> 150 menivat lapi).
+    Kynnyksen ja halytysrajan kayttaytymistestit ovat luokassa LukittuKayttaytyminenTesti."""
 
     def test_vakiot_ovat_esirekisteroinnin_luvut(self):
         self.assertEqual((sk.KESKIARVO_PV, sk.MIN_HAVAINNOT, sk.KYNNYS, sk.KATKO_HALYTYS_PV), (200, 190, 0.05, 3))
@@ -348,20 +349,62 @@ class LukittuParametriTesti(unittest.TestCase):
         poista(con, "BTCUSDT", DATA_ALKU + timedelta(days=70))   # 189 havaintoa: ei signaalia
         self.assertIsNone(sk.signaali(con, "BTCUSDT", p)[0])
 
-    def test_kynnys_on_viisi_prosenttiyksikkoa(self):
-        tavoite = dict(sk.PAINOT)
-        eka = sorted(tavoite)[0]
 
-        def paatos(ero):
-            nyky = dict(tavoite)
-            nyky[eka] = tavoite[eka] - ero
-            return sk.paata("b", nyky, {}, True)
+class LukittuKayttaytyminenTesti(unittest.TestCase):
+    """Kayttaytymistestit kirjaimellisilla luvuilla; eivat riipu PAINOT-paikanpitajista eivatka riskivahdin rajoista."""
 
-        self.assertIsNone(paatos(0.04)[0])           # alle kynnyksen: ei kauppaa
-        self.assertIn("ei kauppaa", paatos(0.04)[2])
-        self.assertIsNotNone(paatos(0.06)[0])        # yli kynnyksen: tasapainotus
-        with mock.patch.object(sk.claude_salkku, "poikkeama", return_value=sk.KYNNYS):
-            self.assertIsNone(paatos(0.0)[0])        # tasan kynnyksessa: "yli 5 %-yks" ei tayty
+    def setUp(self):
+        for kohde, nimi, arvo in ((rajat, "MAX_POSITIO", 0.15), (rajat, "KATEISPUSKURI_MIN", 0.10)):
+            p = mock.patch.object(kohde, nimi, arvo)
+            p.start()
+            self.addCleanup(p.stop)
+        p = mock.patch.dict(sk.PAINOT, {"BTCUSDT": 0.10, "ETHUSDT": 0.10}, clear=True)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_kynnys_5_prosenttiyksikkoa_kirjaimellisesti(self):
+        self.assertIsNone(sk.paata("b", {"BTCUSDT": 0.10 - 0.0499, "ETHUSDT": 0.10}, {}, True)[0])
+        self.assertEqual(sk.paata("b", {"BTCUSDT": 0.10 - 0.0501, "ETHUSDT": 0.10}, {}, True)[0],
+                         {"BTCUSDT": 0.10, "ETHUSDT": 0.10})
+
+    def test_tasan_kynnyksessa_ei_kauppaa_kuukausitarkistuksessa(self):
+        # Raja on testattu poikkeaman arvolla tasan 0.05. Oikeassa laskennassa liukuluvut voivat nostaa
+        # tasan viiden prosenttiyksikon eron hiuksen yli (0.15 - 0.10 = 0.05000000000000004).
+        with mock.patch.object(sk.claude_salkku, "poikkeama", return_value=0.05):
+            self.assertIsNone(sk.paata("b", {"BTCUSDT": 0.10, "ETHUSDT": 0.10}, {}, True)[0])
+
+    def test_signaalipaivan_tasapainotus_vaatii_yli_kynnyksen(self):
+        sig = {"BTCUSDT": (False, 90.0, 100.0), "ETHUSDT": (True, 110.0, 100.0)}
+        pieni = {"BTCUSDT": 0.04, "ETHUSDT": 0.08}          # poikkeama 4 %-yks: vain BTC myydaan, ETH pysyy
+        self.assertEqual(sk.paata("c", pieni, sig, True)[0], {"ETHUSDT": 0.08})
+        iso = {"BTCUSDT": 0.07, "ETHUSDT": 0.08}            # poikkeama 7 %-yks: taysi tasapainotus
+        self.assertEqual(sk.paata("c", iso, sig, True)[0], {"ETHUSDT": 0.10})
+        with mock.patch.object(sk.claude_salkku, "poikkeama", return_value=0.05):   # tasan 5: ei tasapainotusta
+            self.assertEqual(sk.paata("c", iso, sig, True)[0], {"ETHUSDT": 0.08})
+
+    def test_keskiarvo_on_havaintojen_keskiarvo(self):
+        p = DATA_ALKU + timedelta(days=250)
+        sarja = [100.0] * 300
+        sarja[249] = 99.0
+        con = markkina({"BTCUSDT": sarja})
+        for i in range(60, 70):                              # 190 havaintoa: jakaja on 190, ei 200
+            poista(con, "BTCUSDT", DATA_ALKU + timedelta(days=i))
+        paalla, sulku, ka = sk.signaali(con, "BTCUSDT", p)
+        self.assertAlmostEqual(ka, (189 * 100.0 + 99.0) / 190, places=9)
+        self.assertIs(paalla, False)
+
+    def test_tasan_keskiarvossa_saanto_a_ja_c_ovat_kateisessa(self):
+        p = DATA_ALKU + timedelta(days=250)
+        con = markkina({"BTCUSDT": [100.0] * 300, "ETHUSDT": [100.0] * 300})
+        sig = {s: sk.signaali(con, s, p) for s in ("BTCUSDT", "ETHUSDT")}
+        self.assertEqual(sk.tavoite("a", sig), {})
+        self.assertEqual(sk.tavoite("c", sig), {})
+
+    def test_halytys_kolmannesta_katkopaivasta(self):
+        m = {"loppuarvo": 10000.0, "tuotto": 0.0, "pudotus": 0.0, "kaupat": 0, "kulut": 0.0, "viivastyneet": 0,
+             "ajettu_myohassa": 0}
+        self.assertNotIn("HALYTYS", sk.raportti("a", [], dict(m, nykyinen_katko=2)))
+        self.assertTrue(sk.raportti("a", [], dict(m, nykyinen_katko=3)).startswith("HALYTYS"))
 
 
 class MainTesti(unittest.TestCase):
