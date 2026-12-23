@@ -118,11 +118,17 @@ def paata(saanto, nyky, signaalit, tarkistuspaiva):
         elif rajattu.get(s, 0.0) > 0 and nyky.get(s, 0.0) <= 0:
             peruste = _sig_teksti(signaalit, s) if saanto in ("a", "c") else "kiintea tavoitepaino"
             syyt[s] = "saanto %s ostaa %s tavoitteeseen %.1f %%: %s" % (saanto, s, rajattu[s] * 100, peruste)
+    pk = claude_salkku.poikkeama(nyky, rajattu)
+    if syyt and tarkistuspaiva and pk > KYNNYS:   # signaalipaiva on myos kuun tarkistuspaiva: taysi tasapainotus
+        for s in sorted(set(nyky) | set(rajattu)):
+            syyt.setdefault(s, "saanto %s tasapainottaa %s kuukausitarkistuksessa: poikkeama %.1f %%-yks > kynnys %.0f" % (
+                saanto, s, pk * 100, KYNNYS * 100))
+        return rajattu, syyt, "signaali muuttui ja kuukausitarkistus: poikkeama %.1f %%-yks > kynnys %.0f" % (
+            pk * 100, KYNNYS * 100)
     if syyt:   # vain muuttuneet kolikot; muut pidetaan nykyisessa osuudessa (riskivahti voi silti rajata)
         ehdotus = {s: w for s, w in nyky.items() if s not in syyt and w > 0}
         ehdotus.update({s: rajattu[s] for s in syyt if rajattu.get(s, 0.0) > 0})
         return ehdotus, syyt, "signaali muuttui: " + "; ".join(syyt[s] for s in sorted(syyt))
-    pk = claude_salkku.poikkeama(nyky, rajattu)
     if tarkistuspaiva and pk > KYNNYS:
         for s in sorted(set(nyky) | set(rajattu)):
             syyt[s] = "saanto %s tasapainottaa %s kuukausitarkistuksessa: poikkeama %.1f %%-yks > kynnys %.0f" % (
@@ -185,6 +191,9 @@ def aja_paiva(sal, markkina, paiva, saanto, ajettu):
         tila = "jarru"
     sallitut = kolikot(saanto) | set(omat)
     sim = salkku.suorita_paiva(sal, markkina, paiva, ehdotus, sallitut)
+    if not jarru and any(h.startswith("HATAJARRU:") for h in sim["huomautukset"]):   # laukesi paivan alussa
+        jarru, tila, syyt = True, "jarru", {}
+        syy = "hatajarru lukossa: kaikki kateisena, ei ostoja (lukko kunnes omistaja nollaa)"
     if sim["kaupat"] and (jarru or ehdotus is None):
         syy = "hatajarru: drawdown yli rajan %.0f %%, kaikki kateiseksi" % (rajat.MAX_DRAWDOWN * 100)
         syyt, tila = {}, "jarru"
@@ -233,7 +242,15 @@ def salkun_mittarit(sal):
     arvot = salkku._arvohistoria(sal)
     n, kulut = sal.execute("SELECT COUNT(*), COALESCE(SUM(kulu + slippage_kulu), 0) FROM kaupat").fetchone()
     tilat = dict(sal.execute("SELECT tila, COUNT(*) FROM saanto_loki GROUP BY tila").fetchall())
-    myohassa = 0
+    myohassa, katkot, juoksu = 0, [], 0
+    for (tila,) in sal.execute("SELECT tila FROM saanto_loki ORDER BY paiva"):
+        if tila in ("odottaa_hintaa", "ohitettu"):
+            juoksu += 1
+        elif juoksu:
+            katkot.append(juoksu)
+            juoksu = 0
+    if juoksu:
+        katkot.append(juoksu)
     for pstr, aj in sal.execute("SELECT paiva, ajettu FROM saanto_loki"):
         try:
             if datetime.fromisoformat(aj).date() > date.fromisoformat(pstr) + timedelta(days=1):
@@ -242,6 +259,7 @@ def salkun_mittarit(sal):
             myohassa += 1
     return {"loppuarvo": arvot[-1], "tuotto": arvot[-1] / alku - 1, "pudotus": pudotus(arvot), "kaupat": n,
             "kulut": kulut, "viivastyneet": tilat.get("odottaa_hintaa", 0) + tilat.get("ohitettu", 0),
+            "katkot": len(katkot), "pitkat_katkot": sum(1 for k in katkot if k > 1), "pisin_katko": max(katkot or [0]),
             "ajettu_myohassa": myohassa, "tilat": tilat}
 
 
@@ -274,8 +292,9 @@ def raportti(saanto, tulokset, mittari, vertailu=None):
     if not tulokset:
         rivit.append("ei uutta paivaa (jo ajettu)")
     if mittari["viivastyneet"] or mittari["ajettu_myohassa"]:
-        rivit.append("Viivastyneet paivat: %d (hinta puuttui), myohassa ajetut: %d" % (
-            mittari["viivastyneet"], mittari["ajettu_myohassa"]))
+        rivit.append("Viivastyneet paivat: %d (hinta puuttui; katkoja %d, yli 1 pv %d, pisin %d pv), myohassa ajetut: %d" % (
+            mittari["viivastyneet"], mittari["katkot"], mittari["pitkat_katkot"], mittari["pisin_katko"],
+            mittari["ajettu_myohassa"]))
     for nimi, v in (vertailu or {}).items():
         rivit.append("Vertailu %s: %+.2f %% (ero %+.2f %%-yks) | pudotus %.2f %% | kaupat %d | kulut %.2f" % (
             nimi, v["tuotto"] * 100, (mittari["tuotto"] - v["tuotto"]) * 100, v["pudotus"] * 100, v["kaupat"], v["kulut"]))
@@ -311,21 +330,25 @@ def main(argv=None):
             return 0
         vert = vertailut(markkina, alku, loppu) if a.vertailu else None
         teksti = raportti(a.saanto, tulokset, salkun_mittarit(sal), vert)
-    except (Saantovirhe, salkku.Datavirhe, OSError, ValueError) as e:
-        print("Saantosalkku: VIRHE (%s)" % type(e).__name__)
-        return 2
-    except Exception as e:   # sqlite ym.: vain tyyppi
-        print("Saantosalkku: VIRHE (%s)" % type(e).__name__)
+    except Exception as e:   # sqlite, data ym.: vain tyyppi, ja halytys (ExecStart=- ohittaa paluukoodin)
+        teksti = "Saantosalkku %s HALYTYS: VIRHE (%s), paiva jai ajamatta" % (a.saanto, type(e).__name__)
+        print(teksti)
+        _laheta(teksti, a)
         return 2
     print(teksti)
-    if not a.ei_tg:
+    _laheta(teksti, a)
+    return 0
+
+
+def _laheta(teksti, a):
+    if a.ei_tg:
+        return
+    try:
         import llm
         import notify
-        try:
-            notify.laheta(teksti, llm.lue_env(a.tg_env))
-        except llm.LLMVirhe:
-            pass
-    return 0
+        notify.laheta(teksti, llm.lue_env(a.tg_env))
+    except Exception as e:   # lahetys ei saa kaataa ajoa; vain tyyppi
+        print("Telegram-lahetys epaonnistui (%s)" % type(e).__name__)
 
 
 if __name__ == "__main__":

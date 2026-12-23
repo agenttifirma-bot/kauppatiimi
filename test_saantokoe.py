@@ -119,6 +119,15 @@ class PaatosTesti(unittest.TestCase):
         self.assertEqual(t, {"BTCUSDT": 0.12})
         self.assertEqual(set(syyt), {"ETHUSDT"})
 
+    def test_signaalipaiva_kuun_tarkistuspaivana_tasapainottaa_myos_muut(self):
+        t, syyt, syy = sk.paata("c", {"BTCUSDT": 0.05}, self.sig(True, True), True)
+        self.assertAlmostEqual(t["BTCUSDT"], 0.15)
+        self.assertAlmostEqual(t["ETHUSDT"], 0.15)
+        self.assertIn("kuukausitarkistuksessa", syyt["BTCUSDT"])
+        self.assertIn("ostaa ETHUSDT", syyt["ETHUSDT"])
+        t, _, _ = sk.paata("c", {"BTCUSDT": 0.05}, self.sig(True, True), False)   # ei tarkistuspaiva: vain ETH
+        self.assertEqual(t, {"BTCUSDT": 0.05, "ETHUSDT": 0.15})
+
     def test_puuttuva_signaali_ei_kauppaa(self):
         self.assertIsNone(sk.paata("a", {}, self.sig(None), True)[0])
         self.assertIsNone(sk.paata("c", {}, self.sig(True, None), True)[0])
@@ -167,7 +176,8 @@ class PaivaajoTesti(unittest.TestCase):
         t = sk.aja(sal, self.con, "b", KOE_ALKU, p + timedelta(days=1), AJETTU)
         self.assertEqual([x[1] for x in t], ["ohitettu", "ei_kauppaa"])
         self.assertEqual(len(kaupat(sal)), n)
-        self.assertEqual(sk.salkun_mittarit(sal)["viivastyneet"], 1)
+        m = sk.salkun_mittarit(sal)
+        self.assertEqual((m["viivastyneet"], m["katkot"], m["pitkat_katkot"], m["pisin_katko"]), (1, 1, 0, 1))
 
     def test_vuoto_hinnat_paivasta_t_eivat_muuta_aiempia_kauppoja(self):
         for saanto in sk.SAANNOT:
@@ -218,6 +228,8 @@ class HatajarruTesti(unittest.TestCase):
         t = sk.aja(sal, con, "b", DATA_ALKU, DATA_ALKU + timedelta(days=330), AJETTU)
         self.assertEqual(salkku.positiot(sal), {})
         self.assertEqual(salkku._hae(sal, "jarru"), "1")
+        self.assertEqual(t[0][1], "jarru")                 # nollauksen jalkeinen paiva kirjataan jarruksi
+        self.assertTrue(t[0][2].startswith("hatajarru"))
 
 
 class VertailuTesti(unittest.TestCase):
@@ -243,6 +255,12 @@ class VertailuTesti(unittest.TestCase):
 
 
 class MainTesti(unittest.TestCase):
+    def test_virhe_halyttaa(self):
+        with mock.patch("os.path.exists", return_value=False), mock.patch.object(sk, "_laheta") as laheta, \
+                mock.patch("db.avaa", side_effect=OSError("x")):
+            self.assertEqual(sk.main(["--saanto", "b"]), 2)
+        self.assertIn("HALYTYS", laheta.call_args[0][0])
+
     def test_kill_switch(self):
         with mock.patch("os.path.exists", return_value=True):
             self.assertEqual(sk.main(["--saanto", "a", "--ei-tg"]), 0)
