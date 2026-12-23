@@ -1,5 +1,5 @@
 """Viikkoretro: sunnuntain yhteenveto Telegramiin. Vain luku: ei koskaan muuta salkkuja eika kutsu LLM:aa.
-Vertaa kahta mallisalkkua (flash/pro) vertailusalkkuun (Tonyn jako) ja BTC:hen. Ei johtopaatoksia lyhyesta datasta."""
+Vertaa kahta mallisalkkua (flash/pro) vertailusalkkuun (kiintea jako) ja BTC:hen. Ei johtopaatoksia lyhyesta datasta."""
 import argparse
 import json
 import os
@@ -382,7 +382,7 @@ def salkun_rivi(nimi, s, tanaan):
 def vertailut(markkina, aloitus, viimeisin):
     """Palauttaa {nimi: (tuotto_alusta, tuotto_viikko)} tai {} jos dataa ei ole."""
     ulos = {}
-    for nimi, painot in (("vertailu (Tonyn jako)", rajat.VERTAILU_PAINOT), ("BTC", {"BTCUSDT": 1.0})):
+    for nimi, painot in (("vertailu (kiintea jako)", rajat.VERTAILU_PAINOT), ("BTC", {"BTCUSDT": 1.0})):
         try:
             v = mittarit.vertailusalkku(markkina, painot, aloitus, viimeisin)
         except salkku.Datavirhe:

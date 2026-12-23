@@ -52,7 +52,7 @@ Tests: `test_eur_mittari.py`.
 
 ## Mirror portfolio (peili)
 
-`python3 peili.py [--hae-korko] [--ei-tg]` simulates, on paper only, a portfolio with the same weights as the owner's real one
+`python3 peili.py [--hae-korko] [--ei-tg]` simulates, on paper only, a portfolio with fixed weights
 (USDC 77 %, BNB 16 %, SOL 6 %, BTC 1 %, start 10 000 USDT on 2026-10-15) and compares three ways from the same starting point:
 (a) buy and hold, (b) buy and hold + simulated flexible Simple Earn interest on the stablecoin part, and (c) rule-based management:
 rebalance when any weight drifts more than 5 percentage points or when the calendar month changes, and a 20 % max drawdown limit

@@ -1,4 +1,4 @@
-"""Peilisalkku (vain paperia): Tonyn oikean salkun osuudet ja saantopohjainen salkunhoito (A1169, A1187).
+"""Peilisalkku (vain paperia): kiinteat osuudet ja saantopohjainen salkunhoito.
 
 Kolme vertailua samasta lahtopisteesta (ALKU, ALKUPAOMA, samat aloitusostot):
   (a) pito          : aloitusosuudet ostetaan kerran, ei kauppoja, ei korkoa
