@@ -407,6 +407,101 @@ class LukittuKayttaytyminenTesti(unittest.TestCase):
         self.assertTrue(sk.raportti("a", [], dict(m, nykyinen_katko=3)).startswith("HALYTYS"))
 
 
+class AjastettuAjoTesti(unittest.TestCase):
+    """main() kuten ajastin sen ajaa: viimeinen ajopaiva kaikkien saannon kolikoiden mukaan (fable/68, loydos 5),
+    datan jaljessa olon halytys ja alkupaiva ensimmaisesta ajastetusta paivasta (paatos 5B)."""
+
+    def setUp(self):
+        import tempfile
+        self.hak = tempfile.mkdtemp()
+        self.addCleanup(__import__("shutil").rmtree, self.hak)
+        p = mock.patch.object(rajat, "PYSAYTYS", os.path.join(self.hak, "ei-pysaytysta"))
+        p.start()
+        self.addCleanup(p.stop)
+        self.laheta = mock.patch.object(sk, "_laheta").start()
+        self.addCleanup(mock.patch.stopall)
+
+    def _main(self, con, saanto, tanaan, alku=None):
+        argv = ["--saanto", saanto, "--salkku-db", os.path.join(self.hak, "s_%s.db" % saanto)]
+        if alku:
+            argv += ["--alku", alku.isoformat()]
+        with mock.patch("db.avaa", return_value=con):
+            return sk.main(argv, tanaan=tanaan)
+
+    def _sal(self, saanto):
+        return sk.avaa(os.path.join(self.hak, "s_%s.db" % saanto), saanto)
+
+    def test_myohastyva_eth_kynttila_ei_jata_paivaa_ohitetuksi(self):
+        d = KOE_ALKU + timedelta(days=20)
+        eth = [100 + i * 0.5 for i in range(paiva_i(d) + 1)]
+        eth[paiva_i(d) - 1] = 50.0                          # sulku D-1 keskiarvon alle: c myy ETH:n paivana D
+        taysi = markkina({"BTCUSDT": [100 + i * 0.5 for i in range(paiva_i(d) + 1)], "ETHUSDT": eth})
+        vajaa = kopio(taysi)
+        poista(vajaa, "ETHUSDT", d)                          # BTC:n kynttila D on kannassa, ETH:n ei viela
+        self.assertEqual(self._main(vajaa, "c", d + timedelta(days=1), KOE_ALKU), 0)
+        sal = self._sal("c")
+        self.assertEqual(salkku._hae(sal, "viimeisin_paiva"), (d - timedelta(days=1)).isoformat())
+        self.assertEqual(self._main(taysi, "c", d + timedelta(days=1), KOE_ALKU), 0)
+        myynnit = [r for r in kaupat(sal) if r[1] == "ETHUSDT" and r[2] == "SELL"]
+        self.assertEqual([r[0] for r in myynnit], [d.isoformat()])
+        self.assertEqual(sal.execute("SELECT COUNT(*) FROM saanto_loki WHERE tila='ohitettu'").fetchone()[0], 0)
+
+    def test_saanto_a_ei_odota_ethia(self):
+        con = markkina({"BTCUSDT": [100 + i * 0.5 for i in range(270)], "ETHUSDT": [100.0] * 250})
+        self.assertEqual(sk.viimeinen_ajopaiva(sk.viimeiset_paivat(con, "a")), DATA_ALKU + timedelta(days=269))
+        self.assertEqual(sk.viimeinen_ajopaiva(sk.viimeiset_paivat(con, "c")), DATA_ALKU + timedelta(days=249))
+
+    def test_kolikon_data_loppuu_halyttaa_eika_ohita_paivia(self):
+        loppu = KOE_ALKU + timedelta(days=30)
+        con = markkina({"BTCUSDT": [100 + i * 0.5 for i in range(paiva_i(loppu) + 1)],
+                        "ETHUSDT": [100 + i * 0.5 for i in range(paiva_i(loppu) + 1)]})
+        eth_loppu = loppu - timedelta(days=sk.KATKO_HALYTYS_PV + 1)
+        con.execute("DELETE FROM hinnat WHERE symbol='ETHUSDT' AND ts>?", (ms(eth_loppu),))
+        self.assertEqual(self._main(con, "b", loppu + timedelta(days=1), KOE_ALKU), 2)
+        teksti = self.laheta.call_args[0][0]
+        self.assertTrue(teksti.startswith("HALYTYS: saannon b hintadata on jaljessa"), teksti)
+        self.assertIn("ETHUSDT %s" % eth_loppu.isoformat(), teksti)
+        self.assertNotIn("BTCUSDT", teksti.split("\n")[0])
+        teksti.encode("ascii")
+        sal = self._sal("b")
+        self.assertEqual(salkku._hae(sal, "viimeisin_paiva"), eth_loppu.isoformat())
+        self.assertEqual(sal.execute("SELECT COUNT(*) FROM saanto_loki WHERE tila='ohitettu'").fetchone()[0], 0)
+
+    def test_normaali_viive_ei_halyta(self):
+        loppu = KOE_ALKU + timedelta(days=5)
+        con = markkina({"BTCUSDT": [100 + i * 0.5 for i in range(paiva_i(loppu) + 1)],
+                        "ETHUSDT": [100 + i * 0.5 for i in range(paiva_i(loppu) + 1)]})
+        poista(con, "ETHUSDT", loppu)                       # ETH paivan jaljessa: odotetaan, ei halytysta
+        self.assertEqual(self._main(con, "c", loppu + timedelta(days=1), KOE_ALKU), 0)
+        self.assertNotIn("HALYTYS", self.laheta.call_args[0][0])
+        self.assertIsNone(sk.data_halytys("c", {"BTCUSDT": loppu, "ETHUSDT": loppu - timedelta(days=2)},
+                                          loppu + timedelta(days=1)))
+        self.assertIsNotNone(sk.data_halytys("c", {"BTCUSDT": loppu, "ETHUSDT": loppu - timedelta(days=3)},
+                                             loppu + timedelta(days=1)))
+
+    def test_alkupaiva_on_ensimmainen_ajastettu_paiva(self):
+        t = KOE_ALKU + timedelta(days=10)                   # asennuksen jalkeinen ensimmainen ajastettu paiva
+        con = markkina({"BTCUSDT": [100 + i * 0.5 for i in range(paiva_i(t) + 2)],
+                        "ETHUSDT": [100 + i * 0.5 for i in range(paiva_i(t) + 2)]})
+        vajaa = kopio(con)
+        con.execute("DELETE FROM hinnat WHERE ts>?", (ms(t),))
+        vajaa.execute("DELETE FROM hinnat WHERE ts>=?", (ms(t),))   # ajohetkella eilinen kynttila on viimeisin
+        self.assertEqual(self._main(vajaa, "b", t), 0)
+        sal = self._sal("b")
+        self.assertEqual(salkku._hae(sal, "aloituspaiva"), t.isoformat())
+        self.assertIsNone(salkku._hae(sal, "viimeisin_paiva"))
+        self.assertIn("koe alkaa %s" % t.isoformat(), self.laheta.call_args[0][0])
+        self.assertEqual(self._main(vajaa, "b", t), 0)      # uusintaajo samana paivana: ei toista alkuviestia
+        self.assertEqual(self.laheta.call_count, 1)
+        self.assertEqual(self._main(con, "b", t + timedelta(days=1)), 0)
+        paivat = [r[0] for r in sal.execute("SELECT paiva FROM saanto_loki ORDER BY paiva")]
+        self.assertEqual(paivat, [t.isoformat()])
+        self.assertTrue(all(r[0] == t.isoformat() for r in kaupat(sal)))
+        self.assertEqual(self._main(con, "b", t + timedelta(days=30)), 2)   # data jaljessa: halytys
+        self.assertTrue(self.laheta.call_args[0][0].startswith("HALYTYS"))
+        self.assertEqual(salkku._hae(sal, "aloituspaiva"), t.isoformat())   # alkupaiva ei siirry myohemmin
+
+
 class MainTesti(unittest.TestCase):
     def test_virhe_halyttaa(self):
         with mock.patch("os.path.exists", return_value=False), mock.patch.object(sk, "_laheta") as laheta, \

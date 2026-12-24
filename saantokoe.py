@@ -1,8 +1,9 @@
-"""Saantosalkkukoe 2027 (vain paperia, ei kielimallia). Esirekisterointi: docs/esirekisterointi-saantokoe-2027.md.
+"""Saantosalkkukoe (vain paperia, ei kielimallia): automaation kayttokoe. Esirekisterointi:
+docs/esirekisterointi-saantokoe-2027.md.
 
 Kolme etukateen kirjattua saantoa, kukin omaan salkkukantaansa:
   (a) trendi      : BTC, kun edellisen paivan sulku > 200 pv keskiarvo, muuten kateinen
-  (b) painot      : kiinteat tavoitepainot (PAINOT, PAIKANPITAJA), tarkistus kerran kuussa, kauppa vain kun
+  (b) painot      : kiinteat tavoitepainot (PAINOT), tarkistus kerran kuussa, kauppa vain kun
                     jokin osuus poikkeaa tavoitteesta yli KYNNYS
   (c) painot+riski: kuten b, mutta kolikon tavoite on 0, kun sen sulku <= 200 pv keskiarvo (tarkistus paivittain)
 Parametrit ovat kiinteita (ei hakua). Kaikki saannot myyvat heti kolikon, jonka tavoite on 0, ja avaavat uuden
@@ -23,6 +24,10 @@ Toistettavuus ja turvallisuus:
     kuukausitarkistus siirtyy
   - pitka katko: kun saanto ei ole voinut toimia KATKO_HALYTYS_PV perakkaiseen paivaan, raportin alkuun tulee HALYTYS
   - jokaiselle kaupalle kirjataan syy yhtena lauseena (taulu kauppa_syy) ja jokaiselle paivalle tila (saanto_loki)
+  - viimeinen ajettava paiva on viimeisin paiva, jolle KAIKILLA saannon kolikoilla on kynttila (ei vain BTC:lla);
+    jos jonkin saannon kolikon data on jaljessa yli KATKO_HALYTYS_PV paivaa, raportin alkuun tulee HALYTYS
+  - alkupaiva: ilman --alku-valitsinta ensimmainen ajo kirjaa ajopaivansa (UTC) kantaan aloituspaivaksi, eli koe
+    alkaa ensimmaisesta ajastetusta paivasta asennuksen jalkeen. Kokeile siksi kasin vain tilapaiskannalla.
 
 Kaytto: python3 saantokoe.py --saanto a|b|c [--salkku-db P] [--alku YYYY-MM-DD] [--vertailu] [--ei-tg]
 """
@@ -41,9 +46,8 @@ KESKIARVO_PV = 200          # liukuvan keskiarvon ikkuna (paivaa ennen paivaa D)
 MIN_HAVAINNOT = 190         # ikkunassa vahintaan nain monta sulkua, muuten ei signaalia (ei kauppaa)
 KYNNYS = 0.05               # b ja c: kuukausitarkistuksen kauppa vain, kun poikkeama > 5 %-yks
 A_KOLIKKO = "BTCUSDT"
-# PAIKANPITAJA: omistaja paattaa painot (esirekisterointi kohta 7). Loput kateista.
+# Omistajan paattamat painot (esirekisterointi kohta 7, 24.12.2026). Loput kateista.
 PAINOT = {"BTCUSDT": 0.15, "ETHUSDT": 0.15}
-ALKU = date(2027, 1, 1)     # PAIKANPITAJA: omistaja paattaa alkupaivan
 KATKO_HALYTYS_PV = 3        # raportti halyttaa, kun saanto ei ole voinut toimia nain moneen perakkaiseen paivaan
 OLETUS_DB = "/srv/kauppa/data/salkku_saanto_%s.db"
 PV = 86400000
@@ -67,6 +71,46 @@ def _ms(p):
 
 def kolikot(saanto):
     return {A_KOLIKKO} if saanto == "a" else set(PAINOT)
+
+
+def viimeiset_paivat(markkina, saanto):
+    """{symbol: viimeisin kynttilapaiva tai None} saannon jokaiselle kolikolle."""
+    ulos = {}
+    for s in sorted(kolikot(saanto)):
+        ts = markkina.execute("SELECT MAX(ts) FROM hinnat WHERE symbol=?", (s,)).fetchone()[0]
+        ulos[s] = datetime.fromtimestamp(ts / 1000, timezone.utc).date() if ts else None
+    return ulos
+
+
+def viimeinen_ajopaiva(viimeiset):
+    """Viimeinen paiva, jolle kaikilla saannon kolikoilla on kynttila, tai None, jos jonkin kolikon data puuttuu.
+    (fable/68, loydos 5: jos vain BTC ratkaisee, ETH:n myohastyva kynttila jattaa paivan pysyvasti ohitetuksi.)"""
+    if not viimeiset or any(v is None for v in viimeiset.values()):
+        return None
+    return min(viimeiset.values())
+
+
+def data_halytys(saanto, viimeiset, tanaan):
+    """HALYTYS-rivi, jos jonkin saannon kolikon data on jaljessa yli KATKO_HALYTYS_PV paivaa (normaalisti eilinen
+    kynttila on kannassa: viive 1 pv). Kattaa myos tapauksen, jossa yhden kolikon data loppuu kokonaan: silloin
+    ajo pysahtyy viimeiseen yhteiseen paivaan eika saanto_lokiin synny katkopaivia, joista muu halytys laukeaisi."""
+    jaljessa = sorted(s for s, v in viimeiset.items() if v is None or (tanaan - v).days > KATKO_HALYTYS_PV)
+    if not jaljessa:
+        return None
+    kuvaus = ", ".join("%s %s" % (s, viimeiset[s].isoformat() if viimeiset[s] else "ei dataa") for s in jaljessa)
+    return ("HALYTYS: saannon %s hintadata on jaljessa yli %d paivaa (viimeisin kynttila: %s). Ajo odottaa, kunnes "
+            "kaikkien kolikoiden data on kannassa." % (saanto, KATKO_HALYTYS_PV, kuvaus))
+
+
+def aloituspaiva(sal, tanaan):
+    """Kokeen alkupaiva (esirekisterointi, paatos 5B): ensimmainen ajastettu paiva asennuksen jalkeen. Ensimmainen
+    ajo kirjaa ajopaivansa kantaan; myohemmat ajot lukevat sen. Ensimmainen ajettava paiva on siis ajopaiva itse,
+    ja se ajetaan, kun sen kynttila on kannassa (yleensa seuraavan paivan ajossa)."""
+    vanha = salkku._hae(sal, "aloituspaiva")
+    if vanha:
+        return date.fromisoformat(vanha)
+    salkku._aseta(sal, "aloituspaiva", tanaan.isoformat())
+    return tanaan
 
 
 # ---------- signaali ja paatos (puhdasta laskentaa) ----------
@@ -297,13 +341,14 @@ def vertailut(markkina, alku, loppu, alkupaoma=None):
     return ulos
 
 
-def raportti(saanto, tulokset, mittari, vertailu=None):
-    """Lyhyt ASCII-raportti (Telegram ja loki)."""
+def raportti(saanto, tulokset, mittari, vertailu=None, halytykset=()):
+    """Lyhyt ASCII-raportti (Telegram ja loki). halytykset: valmiit HALYTYS-rivit raportin alkuun."""
     rivit = ["Saantosalkku %s (paperi): arvo %.0f USDT %+.2f %% | suurin pudotus %.2f %% | kaupat %d | kulut %.2f USDT" % (
         saanto, mittari["loppuarvo"], mittari["tuotto"] * 100, mittari["pudotus"] * 100, mittari["kaupat"], mittari["kulut"])]
     if mittari.get("nykyinen_katko", 0) >= KATKO_HALYTYS_PV:
         rivit.insert(0, "HALYTYS: saanto %s ei ole voinut toimia %d paivaan (hinta tai signaali puuttuu). Arvo on viimeiselta "
                      "arvostetulta paivalta. Omistajan paatos tarvitaan." % (saanto, mittari["nykyinen_katko"]))
+    rivit[:0] = [h for h in halytykset if h]
     for p, tila, syy, kaupat in tulokset[-3:]:
         rivit.append("%s %s: %s" % (p.isoformat(), tila, syy[:200]))
     if not tulokset:
@@ -318,11 +363,12 @@ def raportti(saanto, tulokset, mittari, vertailu=None):
     return "\n".join(rivit)
 
 
-def main(argv=None):
-    ap = argparse.ArgumentParser(description="Saantosalkkukoe 2027 (paperi, ei kielimallia)")
+def main(argv=None, tanaan=None):
+    ap = argparse.ArgumentParser(description="Saantosalkkukoe (paperi, ei kielimallia, automaation kayttokoe)")
     ap.add_argument("--saanto", choices=SAANNOT, required=True)
     ap.add_argument("--salkku-db", default=None)
-    ap.add_argument("--alku", default=ALKU.isoformat())
+    ap.add_argument("--alku", default=None,
+                    help="alkupaiva; oletus: ensimmaisen ajon paiva (UTC), joka kirjataan kantaan")
     ap.add_argument("--vertailu", action="store_true", help="lisaa vertailut samasta alkupaivasta")
     ap.add_argument("--tg-env", default="/srv/kauppa/.env")
     ap.add_argument("--ei-tg", action="store_true")
@@ -332,21 +378,27 @@ def main(argv=None):
         return 0
     import config
     import db
-    import paiva as paivamoduuli
-    alku = date.fromisoformat(a.alku)
+    tanaan = tanaan or datetime.now(timezone.utc).date()
     try:
         markkina = db.avaa(config.DB_POLKU)
         sal = avaa(a.salkku_db or OLETUS_DB % a.saanto, a.saanto)
-        loppu = paivamoduuli.viimeisin_paiva(markkina)
-        if loppu is None:
-            print("Saantosalkku: ei markkinadataa")
-            return 2
-        tulokset = aja(sal, markkina, a.saanto, alku, loppu)
+        alku = date.fromisoformat(a.alku) if a.alku else aloituspaiva(sal, tanaan)
+        viimeiset = viimeiset_paivat(markkina, a.saanto)
+        halytys = data_halytys(a.saanto, viimeiset, tanaan)
+        loppu = viimeinen_ajopaiva(viimeiset)
+        tulokset = aja(sal, markkina, a.saanto, alku, loppu) if loppu is not None else []
         if salkku._hae(sal, "viimeisin_paiva") is None:
-            print("Saantosalkku %s: alkupaiva %s ei viela ole kaynnissa" % (a.saanto, alku))
-            return 0
-        vert = vertailut(markkina, alku, loppu) if a.vertailu else None
-        teksti = raportti(a.saanto, tulokset, salkun_mittarit(sal), vert)
+            teksti = "Saantosalkku %s: koe alkaa %s; ensimmainen paiva ajetaan, kun sen hinnat ovat kannassa" % (
+                a.saanto, alku)
+            if halytys:
+                teksti = halytys + "\n" + teksti
+            print(teksti)
+            if halytys or salkku._hae(sal, "alkuviesti") != alku.isoformat():   # alkuviesti kerran, halytys aina
+                salkku._aseta(sal, "alkuviesti", alku.isoformat())
+                _laheta(teksti, a)
+            return 2 if halytys else 0
+        vert = vertailut(markkina, alku, loppu) if a.vertailu and loppu is not None else None
+        teksti = raportti(a.saanto, tulokset, salkun_mittarit(sal), vert, [halytys])
     except Exception as e:   # sqlite, data ym.: vain tyyppi, ja halytys (ExecStart=- ohittaa paluukoodin)
         teksti = "Saantosalkku %s HALYTYS: VIRHE (%s), paiva jai ajamatta" % (a.saanto, type(e).__name__)
         print(teksti)
@@ -354,7 +406,7 @@ def main(argv=None):
         return 2
     print(teksti)
     _laheta(teksti, a)
-    return 0
+    return 2 if halytys else 0
 
 
 def _laheta(teksti, a):
